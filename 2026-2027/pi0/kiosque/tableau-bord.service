@@ -15,10 +15,15 @@ User=@UTILISATEUR@
 SupplementaryGroups=dialout
 WorkingDirectory=@PI0@
 ExecStart=@PI0@/tableau_bord --web @PI0@/web
+# Boite noire : /var/lib/boite-noire, cree par systemd au nom de l'utilisateur,
+# seul dossier ou le service a le droit d'ecrire ($STATE_DIRECTORY)
+StateDirectory=boite-noire
+StateDirectoryMode=0750
 Restart=always
 RestartSec=2
 
-# Durcissement : le service ne peut que lire les ports serie et ecouter en local
+# Durcissement : le service ne peut que lire les ports serie, ecouter en local
+# et ecrire dans sa boite noire
 NoNewPrivileges=yes
 CapabilityBoundingSet=
 ProtectSystem=strict

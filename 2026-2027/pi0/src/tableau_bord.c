@@ -41,6 +41,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "boite_noire.h"
 #include "carte_zones.h"
 #include "env.h"
 #include "kalman_vitesse.h"
@@ -161,19 +162,28 @@ static uint64_t maintenant_ms(void)
     return (uint64_t)t.tv_sec * 1000u + (uint64_t)t.tv_nsec / 1000000u;
 }
 
+static boite_noire_t boite;
+
 __attribute__((format(printf, 1, 2)))
 static void journal(const char *format, ...)
 {
     char h[16];
     time_t t = time(NULL);
     strftime(h, sizeof h, "%H:%M:%S", localtime(&t));
-    printf("%s ", h);
+    char texte[512];
     va_list a;
     va_start(a, format);
-    vprintf(format, a);
+    vsnprintf(texte, sizeof texte, format, a);
     va_end(a);
-    putchar('\n');
+    printf("%s %s\n", h, texte);
     fflush(stdout);
+    bn_ecrire_texte(&boite, "journal", texte, maintenant_ms());
+}
+
+static void bn_journal(void *ctx, const char *texte)
+{
+    (void)ctx;
+    journal("%s", texte);
 }
 
 /* Chien de garde systemd (sans bibliotheque) : READY=1 une fois pret, puis
@@ -272,6 +282,7 @@ static int a_envoyer(const client_t *c)
 /* Envoie un evenement "data: <json>\n\n" a tous les ecrans */
 static void diffuser(const char *json)
 {
+    bn_ecrire(&boite, json, maintenant_ms());  /* tout ce qui est diffuse est enregistre */
     char ev[TAILLE_EVENEMENT + 16];
     const int n = snprintf(ev, sizeof ev, "data: %s\n\n", json);
     if (n <= 0 || (size_t)n >= sizeof ev) {
@@ -1197,7 +1208,10 @@ static void usage(const char *nom)
            "  --carte DOSSIER   carte reelle : zones.conf et tuiles/ (defaut ./carte)\n"
            "  --env FICHIER     secrets : SIM_NUMEROS, SIM_PIN (defaut ../../.env)\n"
            "  --sim-port CHEMIN port AT du SIM7600 (defaut : recherche automatique)\n"
-           "  --sans-sim        ne pas utiliser le module 4G/GPS\n",
+           "  --sans-sim        ne pas utiliser le module 4G/GPS\n"
+           "  --boite-noire DOSSIER  enregistrements (defaut $STATE_DIRECTORY donne par\n"
+           "                    systemd, sinon ./boite_noire)\n"
+           "  --sans-boite-noire     ne rien enregistrer\n",
            nom, (unsigned long)PROTO_VITESSE_DEFAUT);
 }
 
@@ -1208,6 +1222,8 @@ int main(int argc, char **argv)
     const char *fichier_noms = "sondes.conf";
     const char *fichier_env = "../../.env";
     const char *port_sim = NULL;
+    const char *dossier_boite = getenv("STATE_DIRECTORY");  /* StateDirectory= du service */
+    if (!dossier_boite || !dossier_boite[0] || strchr(dossier_boite, ':')) dossier_boite = "boite_noire";
     int port_http = 8080;
 
     for (int i = 1; i < argc; ++i) {
@@ -1232,6 +1248,10 @@ int main(int argc, char **argv)
             port_sim = argv[++i];
         } else if (!strcmp(argv[i], "--sans-sim")) {
             sim_actif = 0;
+        } else if (!strcmp(argv[i], "--boite-noire") && reste) {
+            dossier_boite = argv[++i];
+        } else if (!strcmp(argv[i], "--sans-boite-noire")) {
+            dossier_boite = NULL;
         } else {
             usage(argv[0]);
             return strcmp(argv[i], "--aide") == 0 ? 0 : 2;
@@ -1242,7 +1262,9 @@ int main(int argc, char **argv)
         return 2;
     }
 
+    bn_ouvrir(&boite, dossier_boite, maintenant_ms(), bn_journal, NULL);
     if (charger_fichiers(dossier_web) != 0) {
+        bn_fermer(&boite);
         return 1;
     }
     charger_noms(fichier_noms);
@@ -1260,6 +1282,7 @@ int main(int argc, char **argv)
 
     fd_ecoute = ouvrir_ecoute(adresse, port_http);
     if (fd_ecoute < 0) {
+        bn_fermer(&boite);
         return 1;
     }
 
@@ -1311,6 +1334,7 @@ int main(int argc, char **argv)
             break;
         }
         const uint64_t t = maintenant_ms();
+        bn_tick(&boite, t);
 
         if (pf[0].revents & POLLIN) {
             accepter();
@@ -1378,5 +1402,6 @@ int main(int argc, char **argv)
     if (fd_uart >= 0) {
         uart_fermer(fd_uart);
     }
+    bn_fermer(&boite);
     return 0;
 }

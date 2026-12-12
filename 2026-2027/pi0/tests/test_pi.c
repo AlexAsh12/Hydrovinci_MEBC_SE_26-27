@@ -1,9 +1,14 @@
 /* Tests des modules de la Pi sans materiel : .env, analyse AT, Kalman,
- * trace GPS, commandes SMS et dialogue avec un faux module SIM7600.
- * Compilent sur Linux (make test) et sur PC. */
+ * trace GPS, commandes SMS, dialogue avec un faux module SIM7600 et boite
+ * noire (dans un dossier temporaire). Compilent sur Linux (make test). */
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include "boite_noire.h"
 
 #include "carte_zones.h"
 #include "env.h"
@@ -697,6 +702,92 @@ static void test_moteur(void)
     TEXTE(m, "...5678");
 }
 
+/* ------------------------------------------------------------------ */
+
+static const char *lire_tout(const char *chemin)
+{
+    static char contenu[16384];
+    contenu[0] = '\0';
+    FILE *f = fopen(chemin, "rb");
+    if (!f) return contenu;
+    const size_t n = fread(contenu, 1, sizeof contenu - 1, f);
+    contenu[n] = '\0';
+    fclose(f);
+    return contenu;
+}
+
+static void test_boite_noire(void)
+{
+    char dossier[] = "/tmp/test_boite_noire_XXXXXX";
+    VERIF(mkdtemp(dossier) != NULL);
+    char sous[128];
+    snprintf(sous, sizeof sous, "%s/bn", dossier);  /* cree par bn_ouvrir */
+    static boite_noire_t bn;
+
+    VERIF(bn_ouvrir(&bn, sous, 1000, NULL, NULL) == 0);
+    VERIF(bn.fd >= 0 && bn.numero == 1);
+    bn.min_libre = 0;  /* /tmp de la Pi : petit disque en memoire */
+    bn_ecrire(&bn, "{\"t\":\"imu\",\"roulis\":-127}", 1100);
+    bn_ecrire(&bn, "{}", 1200);
+    bn_ecrire(&bn, "pas du json", 1300);
+    bn_ecrire(&bn, "{\"t\":\"x\",\"a\":\"ligne\ncoupee\"}", 1350);
+    bn_ecrire_texte(&bn, "journal", "guill\"emet \\ \x01 fin", 1400);
+    VERIF(lire_tout(bn.fichier)[0] == '\0');  /* rien sur la carte avant 2 s */
+    bn_tick(&bn, 1000 + BN_PERIODE_ECRITURE_MS);
+    const char *c = lire_tout(bn.fichier);
+    VERIF(strstr(c, "\"t\":\"session\",\"version\":1,\"numero\":1,") != NULL);
+    VERIF(strstr(c, ",\"up\":1100,\"t\":\"imu\",\"roulis\":-127}\n") != NULL);
+    VERIF(strstr(c, ",\"up\":1200}\n") != NULL);
+    VERIF(strstr(c, "pas du json") == NULL);
+    VERIF(strstr(c, "ligne coupee") != NULL);
+    VERIF(strstr(c, "\"t\":\"journal\",\"texte\":\"guill\\\"emet \\\\   fin\"}\n") != NULL);
+    int lignes = 0;
+    for (const char *p = c; *p; ++p) lignes += *p == '\n';
+    VERIF(lignes == 5 && bn.lignes == 5);
+    VERIF(strncmp(c, "{\"ts\":", 6) == 0);
+
+    /* Une heure plus tard : nouveau fichier, l'ancien est compresse */
+    char premier[BN_TAILLE_CHEMIN];
+    snprintf(premier, sizeof premier, "%s", bn.fichier);
+    bn_tick(&bn, 1000 + BN_DUREE_FICHIER_MS);
+    VERIF(bn.numero == 2 && strcmp(bn.fichier, premier) != 0);
+    VERIF(bn.compression > 0);
+    if (bn.compression > 0) waitpid(bn.compression, NULL, 0);
+    bn_tick(&bn, 1001 + BN_DUREE_FICHIER_MS);
+    VERIF(bn.compression == 0);
+    char gz[BN_TAILLE_CHEMIN + 4];
+    snprintf(gz, sizeof gz, "%s.gz", premier);
+    VERIF(access(gz, F_OK) == 0 && access(premier, F_OK) != 0);
+
+    /* Place manquante : le plus vieux part, jamais le fichier en cours */
+    bn.max_total = 1;
+    bn_tick(&bn, 1002 + BN_DUREE_FICHIER_MS + BN_PERIODE_MENAGE_MS);
+    VERIF(access(gz, F_OK) != 0);
+    VERIF(access(bn.fichier, F_OK) == 0);
+
+    /* Redemarrage : la numerotation continue */
+    bn_fermer(&bn);
+    VERIF(bn_ouvrir(&bn, sous, 5000, NULL, NULL) == 0 && bn.numero == 3);
+    bn_fermer(&bn);
+
+    /* Dossier impossible : aucune erreur fatale, lignes comptees perdues */
+    VERIF(bn_ouvrir(&bn, "/proc/interdit/bn", 0, NULL, NULL) == -1);
+    bn_ecrire(&bn, "{\"t\":\"a\"}", 10);
+    VERIF(bn.lignes_perdues == 1);
+    bn_tick(&bn, 10);
+    bn_fermer(&bn);
+
+    /* Desactivee */
+    VERIF(bn_ouvrir(&bn, NULL, 0, NULL, NULL) == 0 && !bn.actif);
+    bn_ecrire(&bn, "{}", 1);
+    bn_tick(&bn, 1);
+    bn_fermer(&bn);
+
+    char commande[160];
+    snprintf(commande, sizeof commande, "rm -rf '%s'", dossier);
+    VERIF(system(commande) == 0);
+}
+
 int main(int argc, char **argv)
 {
     bavard = argc > 1 && strcmp(argv[1], "-v") == 0;
@@ -707,6 +798,7 @@ int main(int argc, char **argv)
     test_carte();
     test_sms_commandes();
     test_moteur();
+    test_boite_noire();
     printf("%d verifications, %d echec(s)\n", verifs, echecs);
     return echecs ? 1 : 0;
 }

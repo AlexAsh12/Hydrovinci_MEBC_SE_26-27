@@ -92,6 +92,38 @@ un test, le service, lui, reste limité à la Pi.
 | `journalctl -u tableau-bord -b` | Journal depuis le dernier démarrage |
 | `sudo systemctl restart tableau-bord` | Redémarre le serveur |
 
+## Boîte noire
+
+Tout ce que le tableau de bord reçoit et affiche est enregistré sur la
+carte SD, avec ou sans réseau : trames de l'ESP32 décodées (IMU, BMS,
+énergie, températures...), GPS, vitesse, état 4G, SMS, messages du sol,
+journal du serveur.
+
+| | |
+|---|---|
+| Dossier | `/var/lib/boite-noire/` |
+| Fichiers | `boite_NNNNNN_AAAAMMJJ-HHMMSS.jsonl` : un par démarrage, puis un par heure ; compressés (`.jsonl.gz`) une fois terminés |
+| Format | une ligne JSON par événement : `{"ts":...,"up":...,"t":"imu",...}` |
+| Volume | environ 5 Mo par heure, 0,5 à 1 Mo une fois compressé |
+| Place | 1 Go au plus, et 500 Mo toujours libres sur la carte : les plus vieux fichiers sont effacés |
+
+- `ts` : heure de la Pi en ms. Elle est fausse tant que la Pi n'a pas eu
+  Internet depuis son démarrage (pas d'horloge sur la carte) : la ligne
+  `session` (début du fichier) et les lignes `horloge` disent si elle
+  est synchronisée. `up` (ms depuis le démarrage) est toujours juste et
+  sert à recaler, par exemple sur l'heure du GPS.
+- `NNNNNN` augmente toujours : c'est lui qui donne l'ordre des fichiers.
+- Écriture toutes les 2 s, mise en sécurité sur la carte toutes les 10 s :
+  une coupure de courant perd au plus les 10 dernières secondes.
+
+Récupérer les fichiers sur un PC (Wi-Fi ou Tailscale) ; seuls les
+nouveaux sont copiés :
+
+```bash
+rsync -av hydro@hydro-mebc:/var/lib/boite-noire/ ./boite-noire/
+zcat boite-noire/boite_000012_*.jsonl.gz | head    # lire un fichier compressé
+```
+
 ## Noms des sondes de température
 
 Sans configuration, une sonde apparaît sous son adresse (ex.
@@ -242,3 +274,7 @@ validé, la carte peut passer en lecture seule :
 sudo raspi-config nonint do_overlayfs 0    # activer, puis : sudo reboot
 sudo raspi-config nonint do_overlayfs 1    # desactiver (avant une mise a jour), puis : sudo reboot
 ```
+
+Attention : en lecture seule, la boîte noire écrit en mémoire et tout est
+perdu à l'extinction. Avant d'activer ce mode, il faudra lui donner une
+partition ou une clé USB à part (`--boite-noire DOSSIER`).
