@@ -5,9 +5,9 @@
     py analyse.py                    resume + courbes de la derniere session
     py analyse.py --session 3        une autre session (numero de --liste)
     py analyse.py --de 10 --a 25     seulement de la minute 10 a la minute 25
-    py analyse.py --csv              en plus : un CSV par mesure (Excel, separateur ;)
 
-Les courbes (PNG) et les CSV vont dans DOSSIER_ANALYSES/session_NNNNNN/.
+Affiche le resume dans le terminal et les courbes dans des fenetres (zoom,
+deplacement) ; aucun fichier n'est cree.
 Besoin de pandas et matplotlib : py -m pip install pandas matplotlib
 """
 import argparse
@@ -25,7 +25,6 @@ import boite_noire
 # Reglages : a adapter, ou a remplacer par les options en ligne de commande
 # ---------------------------------------------------------------------------
 DOSSIER_LOCAL = boite_noire.DOSSIER_LOCAL   # la meme que pour le telechargement
-DOSSIER_ANALYSES = None                     # None : dossier "analyses" a cote de DOSSIER_LOCAL
 FUSEAU = "Europe/Paris"
 
 NOEUD = 1.943844  # m/s -> noeuds
@@ -259,16 +258,7 @@ def resume(t):
     return lignes
 
 
-def ecrire_csv(t, dossier):
-    for nom, d in t.items():
-        # Excel en francais : ";" entre colonnes, "," decimale, BOM pour les accents
-        d.to_csv(os.path.join(dossier, nom + ".csv"), sep=";", decimal=",", index=False, encoding="utf-8-sig")
-
-
-def tracer(t, dossier, titre, avec_heure, fenetre):
-    import matplotlib
-    if not fenetre:
-        matplotlib.use("Agg")
+def afficher(t, titre, avec_heure):
     import matplotlib.pyplot as plt
 
     x = "heure" if avec_heure else "minutes"
@@ -301,13 +291,12 @@ def tracer(t, dossier, titre, avec_heure, fenetre):
                       for c in gr.columns if c.startswith("temperature_")]
     ajouter("Temperatures", "degC", courbes_t)
 
-    fichiers = []
     if panneaux:
         fig, axes = plt.subplots(len(panneaux), 1, sharex=True, figsize=(13, 2.4 * len(panneaux) + 1),
                                  squeeze=False)
         for ax, (titre_p, unite, courbes) in zip(axes[:, 0], panneaux):
             for d, col, nom in courbes:
-                ax.plot(d[x], d[col], label=nom, linewidth=1)
+                d.plot(x=x, y=col, ax=ax, label=nom, linewidth=1, legend=len(courbes) > 1, x_compat=True)
             ax.set_ylabel(unite)
             ax.set_title(titre_p, loc="left", fontsize=10)
             ax.grid(alpha=0.3)
@@ -318,46 +307,38 @@ def tracer(t, dossier, titre, avec_heure, fenetre):
             import matplotlib.dates as mdates
             axes[-1, 0].xaxis.set_major_formatter(mdates.DateFormatter("%H:%M"))
         fig.suptitle(titre)
+        fig.canvas.manager.set_window_title(titre)
         fig.tight_layout()
-        chemin = os.path.join(dossier, "courbes.png")
-        fig.savefig(chemin, dpi=110)
-        fichiers.append(chemin)
 
     if g is not None and "lat" in g and g["lat"].notna().any():
         p = g[g["fix"] == 1]
         if len(p):
             fig2, ax = plt.subplots(figsize=(8, 8))
-            nuage = ax.scatter(p["lon"], p["lat"], c=p["vitesse_noeuds"], s=4, cmap="viridis")
-            fig2.colorbar(nuage, ax=ax, label="vitesse (noeuds)")
+            fig2.canvas.manager.set_window_title(titre + " - trajet")
+            p.plot.scatter(x="lon", y="lat", c="vitesse_noeuds", s=4, colormap="viridis", ax=ax)
             ax.set_aspect(1 / max(0.1, abs(math.cos(math.radians(p["lat"].mean())))))  # metres egaux en x et y
             ax.ticklabel_format(useOffset=False, style="plain")
             ax.set_xlabel("longitude")
             ax.set_ylabel("latitude")
             ax.set_title(titre + " - trajet")
             ax.grid(alpha=0.3)
-            chemin = os.path.join(dossier, "trajet.png")
-            fig2.savefig(chemin, dpi=110)
-            fichiers.append(chemin)
-    if fenetre and fichiers:
+    if plt.get_fignums():
+        print("Courbes ouvertes (fermer les fenetres pour terminer)")
         plt.show()
-    plt.close("all")
-    return fichiers
+    else:
+        print("Rien a tracer pour cette session")
 
 
 # ---------------------------------------------------------------------------
 
 def main():
-    a = argparse.ArgumentParser(description="Resume, courbes et CSV de la boite noire.")
+    a = argparse.ArgumentParser(description="Resume et courbes de la boite noire.")
     a.add_argument("--local", default=DOSSIER_LOCAL, help=f"fichiers de la boite noire (defaut {DOSSIER_LOCAL})")
-    a.add_argument("--sortie", default=DOSSIER_ANALYSES, help="dossier des resultats (defaut : analyses/ a cote)")
     a.add_argument("--liste", action="store_true", help="lister les sessions")
     a.add_argument("--session", type=int, help="numero de session (defaut : la derniere)")
     a.add_argument("--de", type=float, help="debut, en minutes depuis le demarrage")
     a.add_argument("--a", type=float, help="fin, en minutes depuis le demarrage")
-    a.add_argument("--csv", action="store_true", help="ecrire un CSV par mesure")
-    a.add_argument("--sans-fenetre", action="store_true", help="ne pas ouvrir les courbes (PNG seulement)")
     args = a.parse_args()
-    sortie_base = args.sortie or os.path.join(os.path.dirname(os.path.abspath(args.local)), "analyses")
 
     liste = sessions(args.local)
     if not liste:
@@ -381,20 +362,15 @@ def main():
         return 1
     titre = f"Session {k} (fichier {premier:06d})"
     if args.de is not None or args.a is not None:
-        titre += f", minutes {args.de if args.de is not None else 0:g} a {args.a if args.a is not None else 'fin'}"
-    dossier = os.path.join(sortie_base, f"session_{premier:06d}")
-    os.makedirs(dossier, exist_ok=True)
+        fin = f"{args.a:g}" if args.a is not None else "fin"
+        titre += f", minutes {args.de if args.de is not None else 0:g} a {fin}"
 
     print(titre)
     if not avec_heure:
         print("  (horloge de la Pi jamais synchronisee : temps en minutes depuis le demarrage)")
     for ligne in resume(t):
         print("  " + ligne)
-    if args.csv:
-        ecrire_csv(t, dossier)
-        print(f"CSV : {dossier} ({', '.join(sorted(t))})")
-    for chemin in tracer(t, dossier, titre, avec_heure, not args.sans_fenetre):
-        print(f"Courbes : {chemin}")
+    afficher(t, titre, avec_heure)
     return 0
 
 

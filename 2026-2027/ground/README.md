@@ -39,30 +39,25 @@ Réglages en haut du fichier (ou en options, `py boite_noire.py --help`) :
 
 ## Analyse : `analyse.py`
 
-Résumé, courbes et CSV des fichiers récupérés par `boite_noire.py`. Il faut
-pandas et matplotlib (une fois) : `py -m pip install pandas matplotlib`.
+Affiche le résumé et les courbes des fichiers récupérés par
+`boite_noire.py`, sans créer aucun fichier. Il faut pandas et matplotlib
+(une fois) : `py -m pip install pandas matplotlib`.
 
 ```powershell
 py analyse.py --liste            # sessions disponibles
 py analyse.py                    # résumé + courbes de la dernière session
 py analyse.py --session 2        # une autre session
 py analyse.py --de 10 --a 25     # de la minute 10 à la minute 25
-py analyse.py --csv              # en plus, un CSV par mesure
 ```
 
 - Une **session** = une mise sous tension de la Pi (les fichiers qui se
   suivent sont regroupés).
-- Résultats dans `C:\Hydrovinci_donnees\analyses\session_NNNNNN\` (réglable :
-  `DOSSIER_ANALYSES` en haut du fichier, ou `--sortie`) :
-  - `courbes.png` : vitesse, puissance, batteries, cellules, assiette,
-    accélérations, températures (seulement ce qui a été mesuré) ;
-  - `trajet.png` : trajet GPS coloré par la vitesse ;
-  - avec `--csv` : `vitesse.csv`, `gps.csv`, `energie.csv`, `batteries.csv`,
-    `imu.csv`, `mouvement.csv`, `temperatures.csv`, `messages.csv`… en unités
-    physiques (V, A, W, nœuds, °), prêts pour Excel (séparateur `;`).
+- Le résumé s'affiche dans le terminal ; les courbes s'ouvrent dans des
+  fenêtres (zoom et déplacement à la souris) : vitesse, puissance,
+  batteries, cellules, assiette, accélérations, températures (seulement ce
+  qui a été mesuré), et le trajet GPS coloré par la vitesse.
 - L'axe du temps est l'heure réelle si la Pi a eu Internet pendant la
   session, sinon les minutes depuis le démarrage.
-- `--sans-fenetre` : seulement les PNG, sans ouvrir la fenêtre des courbes.
 - Pour une analyse à la main dans Python ou Jupyter :
 
   ```python
