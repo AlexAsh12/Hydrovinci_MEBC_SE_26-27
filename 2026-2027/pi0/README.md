@@ -116,13 +116,9 @@ journal du serveur.
 - Écriture toutes les 2 s, mise en sécurité sur la carte toutes les 10 s :
   une coupure de courant perd au plus les 10 dernières secondes.
 
-Récupérer les fichiers sur un PC (Wi-Fi ou Tailscale) ; seuls les
-nouveaux sont copiés :
-
-```bash
-rsync -av hydro@hydro-mebc:/var/lib/boite-noire/ ./boite-noire/
-zcat boite-noire/boite_000012_*.jsonl.gz | head    # lire un fichier compressé
-```
+Récupérer les fichiers sur un PC (Wi-Fi ou Tailscale), et vider la Pi
+une fois les copies vérifiées : `ground/boite_noire.py` (voir
+`ground/README.md`).
 
 ## Noms des sondes de température
 
