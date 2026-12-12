@@ -387,13 +387,34 @@
   }
 
   function surSms(m) {
-    texte($('dernier-sms'), 'SMS ' + m.heure + ' : ' + m.texte);
+    const sol = m.de === 'sol';
+    texte($('dernier-sms'), (sol ? 'Sol ' : 'SMS ') + m.heure + ' : ' + m.texte);
     if (m.ancien) return;   // deja recu avant l'ouverture de la page : pas de bandeau
     const el = $('message');
-    texte(el, 'SMS ' + m.de + ' (' + m.heure + ') : ' + m.texte);
+    texte(el, (sol ? 'Sol' : 'SMS ' + m.de) + ' (' + m.heure + ') : ' + m.texte);
     el.hidden = false;
     finMessage = performance.now() + 30000;
   }
+
+  /* Station au sol (page ouverte a distance par Tailscale) : message au
+   * pilote. Formulaire cache sur l'ecran du bateau (?kiosque). */
+  $('envoi-sol').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const champ = $('texte-sol');
+    const etat = $('envoi-etat');
+    const message = champ.value.trim();
+    if (!message) return;
+    texte(etat, 'envoi…');
+    fetch('/message', {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8', 'X-Hydrovinci': '1' },
+      body: message,
+    }).then((r) => {
+      if (!r.ok) throw new Error(r.status);
+      champ.value = '';
+      texte(etat, 'affiché au pilote');
+    }).catch((err) => texte(etat, 'échec (' + err.message + ')'));
+  });
 
   /* Envoye a chaque (re)connexion au serveur : zones de carte et trace complete */
   function surCarte(m) {

@@ -15,7 +15,9 @@
  *
  * Securite :
  *   - n'ecoute que sur 127.0.0.1 par defaut (ecran de la Pi uniquement)
- *   - lecture seule : rien de ce que le navigateur envoie ne va a l'ESP
+ *   - rien de ce que le navigateur envoie ne va a l'ESP ; seule ecriture
+ *     possible : POST /message (texte affiche au pilote, 300 octets au plus,
+ *     en-tete X-Hydrovinci obligatoire)
  *   - seuls quelques fichiers fixes, charges en memoire au demarrage, sont
  *     servis : aucun chemin venant du navigateur ne touche le disque
  *   - requete limitee en taille et en temps, nombre de clients limite,
@@ -31,6 +33,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>  /* strncasecmp */
 #include <sys/socket.h>
 #include <stddef.h>
 #include <sys/stat.h>
@@ -49,6 +52,7 @@
 
 #define MAX_CLIENTS 16   /* l'ecran charge plusieurs tuiles de carte a la fois */
 #define TAILLE_REQUETE 2048
+#define TAILLE_MESSAGE_SOL 300  /* octets, UTF-8 */
 #define TAILLE_SORTIE 16384
 #define DELAI_REQUETE_MS 5000u
 #define DELAI_ESP_PERDU_MS PROTO_TIMEOUT_LIAISON_MS
@@ -598,6 +602,8 @@ static void remplir_contexte(sms_contexte_t *c, uint64_t t)
     c->signal_rssi = sim.moteur.rssi;
 }
 
+static void afficher_message(const char *de, const char *texte);
+
 /* SMS recu : commande -> reponse ; autre texte -> affiche au pilote.
  * Les numeros absents de SIM_NUMEROS sont ignores (rien a l'ecran). */
 static void sur_sms(void *ctx, const char *numero, const char *texte, const char *horodatage)
@@ -621,12 +627,24 @@ static void sur_sms(void *ctx, const char *numero, const char *texte, const char
         }
         return;
     }
+    afficher_message(masque, texte);
+}
 
-    /* Message pour le pilote : sauts de ligne -> espaces */
+/* Message pour le pilote (SMS ou station au sol) : bandeau 30 s a l'ecran.
+ * de = numero masque, ou "sol" */
+static void afficher_message(const char *de, const char *texte)
+{
+    /* Sauts de ligne -> espaces ; les autres caracteres de controle sont
+     * retires par j_texte */
     char propre[SIM_TAILLE_TEXTE_RECU];
     size_t n = 0;
     for (const char *p = texte; *p && n + 1 < sizeof propre; ++p) {
-        propre[n++] = *p == '\n' ? ' ' : *p;
+        propre[n++] = (*p == '\n' || *p == '\r' || *p == '\t') ? ' ' : *p;
+    }
+    if (texte[n]) {
+        /* Texte coupe : ne pas laisser un caractere UTF-8 a moitie */
+        while (n > 0 && ((unsigned char)propre[n - 1] & 0xC0) == 0x80) --n;
+        if (n > 0 && (unsigned char)propre[n - 1] >= 0xC0) --n;
     }
     propre[n] = '\0';
     char heure[8];
@@ -639,14 +657,14 @@ static void sur_sms(void *ctx, const char *numero, const char *texte, const char
         char tampon[TAILLE_EVENEMENT];
         json_t s = {tampon, sizeof tampon, 0, 0};
         tampon[0] = '\0';
-        j(&s, "{\"t\":\"sms\",\"ancien\":%d,\"de\":\"%s\",\"heure\":\"%s\",\"texte\":", ancien, masque, heure);
+        j(&s, "{\"t\":\"sms\",\"ancien\":%d,\"de\":\"%s\",\"heure\":\"%s\",\"texte\":", ancien, de, heure);
         j_texte(&s, propre, 1);
         j(&s, "}");
         if (s.erreur) return;
         if (ancien) memcpy(derniers[D_SMS], tampon, s.pos + 1);
         else diffuser(tampon);
     }
-    journal("message de %s affiche a l'ecran", masque);
+    journal("message de %s affiche a l'ecran", de);
 }
 
 /* Envoie un SMS a tous les numeros de SIM_NUMEROS. Pret pour la suite
@@ -743,7 +761,10 @@ static void charger_carte(void)
     }
 }
 
-static void repondre_donnees(client_t *c, const char *type, const char *data, size_t taille);
+static void repondre_donnees_cache(client_t *c, const char *type, const char *data, size_t taille,
+                                   const char *cache);
+/* Tuiles de carte : gardees un jour par le navigateur (economise la 4G a distance) */
+#define CACHE_TUILES "Cache-Control: private, max-age=86400\r\n"
 
 /* Tuile Z/X/Y lue sur la carte SD dans le tampon du client.
  * Faux si absente ou trop grosse. */
@@ -758,7 +779,7 @@ static int servir_tuile(client_t *c, int z, int x, int y)
     const int complet = n > 0 && n < TAILLE_TAMPON_CLIENT && feof(f);
     fclose(f);
     if (!complet) return 0;
-    repondre_donnees(c, "image/png", tampon, n);
+    repondre_donnees_cache(c, "image/png", tampon, n, CACHE_TUILES);
     return 1;
 }
 
@@ -850,8 +871,8 @@ static void lire_uart(void)
 /* HTTP                                                                */
 /* ------------------------------------------------------------------ */
 
-#define ENTETES_SECURITE                                                                         \
-    "Cache-Control: no-store\r\n"                                                                \
+#define ENTETES_SECURITE "Cache-Control: no-store\r\n" ENTETES_PROTECTION
+#define ENTETES_PROTECTION                                                                       \
     "X-Content-Type-Options: nosniff\r\n"                                                        \
     "X-Frame-Options: DENY\r\n"                                                                  \
     "Referrer-Policy: no-referrer\r\n"                                                           \
@@ -875,13 +896,14 @@ static void repondre_erreur(client_t *c, const char *statut)
 
 /* Reponse 200 dont le corps est envoye sans copie (il doit rester valide
  * jusqu'a la fermeture du client) */
-static void repondre_donnees(client_t *c, const char *type, const char *data, size_t taille)
+static void repondre_donnees_cache(client_t *c, const char *type, const char *data, size_t taille,
+                                   const char *cache)
 {
     char e[1024];
     const int n = snprintf(e, sizeof e,
                            "HTTP/1.1 200 OK\r\nContent-Type: %s\r\nContent-Length: %zu\r\n"
-                           ENTETES_SECURITE "Connection: close\r\n\r\n",
-                           type, taille);
+                           "%s" ENTETES_PROTECTION "Connection: close\r\n\r\n",
+                           type, taille, cache);
     c->etat = REPONSE;
     if (n > 0 && (size_t)n < sizeof e) {
         ajouter(c, e, (size_t)n);
@@ -889,6 +911,11 @@ static void repondre_donnees(client_t *c, const char *type, const char *data, si
     c->fichier = data;
     c->fichier_pos = 0;
     c->fichier_len = taille;
+}
+
+static void repondre_donnees(client_t *c, const char *type, const char *data, size_t taille)
+{
+    repondre_donnees_cache(c, type, data, taille, "Cache-Control: no-store\r\n");
 }
 
 static void commencer_flux(client_t *c)
@@ -912,6 +939,55 @@ static void commencer_flux(client_t *c)
     }
 }
 
+/* Valeur d'un en-tete HTTP (nom sans ':', casse ignoree), NULL si absent.
+ * p pointe sur le debut de la requete (ou la fin de la premiere ligne). */
+static const char *entete(const char *p, const char *nom)
+{
+    const size_t l = strlen(nom);
+    const char *fin = strstr(p, "\r\n\r\n");
+    while ((p = strchr(p, '\n')) != NULL && (!fin || p < fin + 2)) {
+        ++p;
+        if (strncasecmp(p, nom, l) == 0 && p[l] == ':') {
+            p += l + 1;
+            while (*p == ' ' || *p == '\t') ++p;
+            return p;
+        }
+    }
+    return NULL;
+}
+
+/* Longueur annoncee du corps : -1 si absente ou invalide */
+static long longueur_corps(const char *requete)
+{
+    const char *v = entete(requete, "Content-Length");
+    if (!v || *v < '0' || *v > '9') return -1;
+    char *fin;
+    const long n = strtol(v, &fin, 10);
+    return (*fin == '\r' && n >= 0) ? n : -1;
+}
+
+/* POST /message : texte de la station au sol, affiche au pilote.
+ * L'en-tete X-Hydrovinci oblige le navigateur a une requete "preflight"
+ * que le serveur refuse : une autre page web ouverte au sol ne peut donc
+ * pas ecrire sur l'ecran du pilote. */
+static void recevoir_message(client_t *c, const char *entetes)
+{
+    if (!entete(entetes, "X-Hydrovinci")) {
+        repondre_erreur(c, "403 Forbidden");
+        return;
+    }
+    char *corps = strstr(entetes, "\r\n\r\n");
+    const long n = longueur_corps(entetes);
+    if (!corps || n <= 0) {
+        repondre_erreur(c, "400 Bad Request");
+        return;
+    }
+    corps += 4;
+    corps[n] = '\0';  /* lire_client a garanti que le corps entier est la */
+    afficher_message("sol", corps);
+    repondre_erreur(c, "200 OK");
+}
+
 static void traiter_requete(client_t *c)
 {
     char *fin_ligne = strstr(c->requete, "\r\n");
@@ -920,6 +996,7 @@ static void traiter_requete(client_t *c)
         return;
     }
     *fin_ligne = '\0';
+    const char *entetes = fin_ligne + 1;  /* "\n" puis les en-tetes */
 
     /* "GET /chemin HTTP/1.1" */
     char *methode = c->requete;
@@ -935,13 +1012,17 @@ static void traiter_requete(client_t *c)
         return;
     }
     *version = '\0';
-    if (strcmp(methode, "GET") != 0) {
-        repondre_erreur(c, "405 Method Not Allowed");
-        return;
-    }
     char *requete_param = strchr(chemin, '?');
     if (requete_param) {
         *requete_param = '\0';
+    }
+    if (strcmp(methode, "POST") == 0 && strcmp(chemin, "/message") == 0) {
+        recevoir_message(c, entetes);
+        return;
+    }
+    if (strcmp(methode, "GET") != 0) {
+        repondre_erreur(c, "405 Method Not Allowed");
+        return;
     }
 
     if (strcmp(chemin, "/flux") == 0) {
@@ -999,7 +1080,21 @@ static void lire_client(client_t *c)
     c->requete_len += (size_t)n;
     c->requete[c->requete_len] = '\0';
 
-    if (strstr(c->requete, "\r\n\r\n")) {
+    const char *fin_entetes = strstr(c->requete, "\r\n\r\n");
+    if (fin_entetes && strncmp(c->requete, "POST ", 5) == 0) {
+        /* Attendre le corps entier (petit : un message au pilote) */
+        const long n = longueur_corps(c->requete);
+        const size_t debut = (size_t)(fin_entetes + 4 - c->requete);
+        if (n < 0) {
+            repondre_erreur(c, "411 Length Required");
+        } else if (n > TAILLE_MESSAGE_SOL || debut + (size_t)n >= sizeof c->requete) {
+            repondre_erreur(c, "413 Payload Too Large");
+        } else if (c->requete_len < debut + (size_t)n) {
+            return;
+        } else {
+            traiter_requete(c);
+        }
+    } else if (fin_entetes) {
         traiter_requete(c);
     } else if (c->requete_len >= sizeof c->requete - 1) {
         repondre_erreur(c, "431 Request Header Fields Too Large");

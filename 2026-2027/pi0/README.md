@@ -28,12 +28,15 @@ ssh hydro@Hydro-MEBC.local
 Si `Hydro-MEBC.local` n'est pas trouvé, utiliser l'adresse IP de la Pi
 (page de la box ou du partage de connexion, ou `hostname -I` sur la Pi).
 
+De n'importe où (4G du bateau, autre réseau) : `ssh hydro@hydro-mebc`
+avec Tailscale, voir [Station au sol](#station-au-sol-tailscale).
+
 Câblage de la liaison :
 
-| ESP32-WROOM-32E (sérigraphie DevKit) | Pi Zero 2W |
+| ESP32-S3 (sérigraphie DevKitC-1) | Pi Zero 2W |
 |---|---|
-| `17` / TX2 | broche **10** (GPIO15 / RXD) |
-| `16` / RX2 | broche **8** (GPIO14 / TXD) |
+| `17` / TX | broche **10** (GPIO15 / RXD) |
+| `18` / RX | broche **8** (GPIO14 / TXD) |
 | GND | broche **6** (GND) |
 
 ## Mettre à jour
@@ -156,6 +159,34 @@ le nombre de tuiles par 4.
 Vérifier : `journalctl -u tableau-bord -f` doit afficher
 `SIM7600 : port de commandes ...`, `SIM7600 pret`, `carte SIM : prete`,
 puis `GPS : position trouvee` (dehors, environ 1 minute).
+
+## Station au sol (Tailscale)
+
+La Pi est joignable par Internet sans partage de connexion : Wi-Fi s'il
+est là, sinon la 4G du SIM7600 (mode carte réseau USB, interface `usb0`).
+[Tailscale](https://tailscale.com) relie la Pi et les PC de l'équipe dans
+un réseau privé chiffré (WireGuard), même derrière la 4G.
+
+Installation, une fois (ouvrir le lien affiché avec le compte de l'équipe) :
+
+```bash
+cd ~/Hydrovinci_MEBC_SE_26-27/2026-2027/pi0
+sudo ./tailscale/installer.sh
+```
+
+Au sol : installer Tailscale sur le PC, se connecter au même compte, puis
+
+| | |
+|---|---|
+| Tableau de bord + message au pilote | `http://hydro-mebc/` |
+| SSH | `ssh hydro@hydro-mebc` |
+
+- Message au pilote : champ en haut de la page (absent de l'écran du
+  bateau). Il s'affiche 30 s en bandeau, comme un SMS.
+- Données : environ 6 Mo par heure avec la page ouverte au sol (les
+  tuiles de carte restent en cache un jour), presque rien sinon.
+- Revenir au mode USB d'origine du module (sans `usb0`) : envoyer
+  `AT+CUSBPIDSWITCH=9001,1,1` sur un port AT libre du SIM7600.
 
 ## Tests de robustesse et de performance
 

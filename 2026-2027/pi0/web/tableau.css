@@ -231,6 +231,37 @@ canvas {
 .carte-bas > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dernier-sms { color: var(--accent); }
 
+/* Message au pilote : station au sol seulement */
+.envoi-sol {
+  display: flex;
+  gap: 1vmin;
+  align-items: center;
+  margin: var(--ecart) var(--ecart) 0;
+}
+.envoi-sol input {
+  flex: 1;
+  min-width: 0;
+  padding: 0.6em 0.8em;
+  font: inherit;
+  color: inherit;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  user-select: text;
+}
+.envoi-sol button {
+  padding: 0.6em 1.2em;
+  font: inherit;
+  font-weight: 700;
+  color: #000;
+  background: var(--accent);
+  border: 0;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.envoi-etat { color: var(--accent); white-space: nowrap; }
+html.kiosque .envoi-sol { display: none; }
+
 /* ---------- Etat 4G dans la barre ---------- */
 
 .etat-sim.ok { color: var(--ok); }

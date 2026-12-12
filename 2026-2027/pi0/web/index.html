@@ -26,6 +26,11 @@
 
 <div id="alerte" class="alerte" hidden></div>
 <div id="message" class="message" hidden></div>
+<form id="envoi-sol" class="envoi-sol" autocomplete="off">
+  <input id="texte-sol" maxlength="150" placeholder="Message au pilote (affiché 30 s)" aria-label="Message au pilote">
+  <button type="submit">Envoyer</button>
+  <span id="envoi-etat" class="envoi-etat"></span>
+</form>
 
 <main class="grille">
   <section class="panneau vitesse" id="p-vitesse">
