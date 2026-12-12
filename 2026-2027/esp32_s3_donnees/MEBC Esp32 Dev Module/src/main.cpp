@@ -34,9 +34,13 @@ void plateforme_log(const char* format, ...) {
     char ligne[160];
     va_list args;
     va_start(args, format);
-    vsnprintf(ligne, sizeof ligne, format, args);
+    const int n = vsnprintf(ligne, sizeof ligne, format, args);
     va_end(args);
-    Serial.print(ligne);
+    // Sur l'USB natif du S3, personne ne lit les logs sur le bateau : un print bloquant
+    // figerait la boucle (et donc la liaison Pi). Tampon plein = ligne perdue.
+    const int a_ecrire = n < static_cast<int>(sizeof ligne) ? n : static_cast<int>(sizeof ligne) - 1;
+    if (a_ecrire <= 0 || Serial.availableForWrite() < a_ecrire) return;
+    Serial.write(reinterpret_cast<const uint8_t*>(ligne), a_ecrire);
 }
 
 bool plateforme_imu_i2c_ecrire(uint8_t adresse, const uint8_t* data, size_t len) {
@@ -100,6 +104,9 @@ int plateforme_1w_bit(int bit) {
 
 void setup() {
     Serial.begin(115200);  // USB : logs de debug
+#if ARDUINO_USB_CDC_ON_BOOT
+    Serial.setTxTimeoutMs(0);  // jamais d'attente si aucun PC ne lit le port USB
+#endif
     // Tampons agrandis pour le haut debit (a regler AVANT begin)
     portPi.setRxBufferSize(4096);
     portPi.setTxBufferSize(8192);
