@@ -36,3 +36,37 @@ Réglages en haut du fichier (ou en options, `py boite_noire.py --help`) :
 - Sans clé SSH, le mot de passe de `hydro` est demandé à chaque étape
   (2 ou 3 fois). Pour ne plus le taper : `ssh-keygen`, puis copier le
   contenu de `~\.ssh\id_ed25519.pub` dans `~/.ssh/authorized_keys` sur la Pi.
+
+## Analyse : `analyse.py`
+
+Résumé, courbes et CSV des fichiers récupérés par `boite_noire.py`. Il faut
+pandas et matplotlib (une fois) : `py -m pip install pandas matplotlib`.
+
+```powershell
+py analyse.py --liste            # sessions disponibles
+py analyse.py                    # résumé + courbes de la dernière session
+py analyse.py --session 2        # une autre session
+py analyse.py --de 10 --a 25     # de la minute 10 à la minute 25
+py analyse.py --csv              # en plus, un CSV par mesure
+```
+
+- Une **session** = une mise sous tension de la Pi (les fichiers qui se
+  suivent sont regroupés).
+- Résultats dans `C:\Hydrovinci_donnees\analyses\session_NNNNNN\` (réglable :
+  `DOSSIER_ANALYSES` en haut du fichier, ou `--sortie`) :
+  - `courbes.png` : vitesse, puissance, batteries, cellules, assiette,
+    accélérations, températures (seulement ce qui a été mesuré) ;
+  - `trajet.png` : trajet GPS coloré par la vitesse ;
+  - avec `--csv` : `vitesse.csv`, `gps.csv`, `energie.csv`, `batteries.csv`,
+    `imu.csv`, `mouvement.csv`, `temperatures.csv`, `messages.csv`… en unités
+    physiques (V, A, W, nœuds, °), prêts pour Excel (séparateur `;`).
+- L'axe du temps est l'heure réelle si la Pi a eu Internet pendant la
+  session, sinon les minutes depuis le démarrage.
+- `--sans-fenetre` : seulement les PNG, sans ouvrir la fenêtre des courbes.
+- Pour une analyse à la main dans Python ou Jupyter :
+
+  ```python
+  import analyse
+  s = analyse.sessions(analyse.DOSSIER_LOCAL)[-1]
+  t, _ = analyse.tables(s["evenements"])   # {"vitesse": DataFrame, "batteries": ...}
+  ```
