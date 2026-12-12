@@ -1,0 +1,7 @@
+(version 1)
+
+# INA226 en MSOP-10 au pas de 0,5 mm : l'écart entre pastilles voisines est de 0,2 mm par construction.
+# Autour de U2 seulement, l'isolement minimal est ramené à 0,15 mm (tensions inférieures à 15 V).
+(rule "Pas fin INA226 (U2)"
+	(condition "A.memberOfFootprint('U2') || B.memberOfFootprint('U2')")
+	(constraint clearance (min 0.15mm)))

@@ -43,3 +43,10 @@ _autosave-*
 **/ground/src/client.json
 **/ground/src/token.json
 **/ground/data/
+
+# KiCad : fichiers locaux et temporaires
+*.kicad_prl
+*-backups/
+*.lck
+fp-info-cache
+_autosave-*

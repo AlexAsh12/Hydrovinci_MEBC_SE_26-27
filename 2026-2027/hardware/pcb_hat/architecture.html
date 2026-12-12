@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Architecture embarquée MEBC</title>
+<style>
+:root{
+  --bg:#f7f6f2; --panel:#ffffff; --ink:#1d1d1b; --muted:#6b6a64; --line:#d8d6cf;
+  --pwr12:#c8372d; --pwr5:#e08a1e; --data:#2563eb; --usb:#7c3aed; --bus:#15803d;
+  --video:#db2777; --rf:#6b7280; --mech:#9a9893;
+  --f-energy:#eeede8; --f-compute:#e6eefc; --f-sensor:#e5f4ea; --f-comm:#f0e9fc;
+  --f-power:#fbe9e7; --f-pilot:#fdf3e1; --f-ext:#f3f3f1;
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    --bg:#16161a; --panel:#1f1f24; --ink:#ecebe6; --muted:#a3a29c; --line:#3a3a40;
+    --pwr12:#f06a5f; --pwr5:#f2a64a; --data:#6b9cff; --usb:#a78bfa; --bus:#4ade80;
+    --video:#f472b6; --rf:#9ca3af; --mech:#6f6e69;
+    --f-energy:#2a2a2e; --f-compute:#1e2a44; --f-sensor:#1c3326; --f-comm:#2c2442;
+    --f-power:#3a2220; --f-pilot:#3a2f1c; --f-ext:#26262b;
+  }
+}
+:root[data-theme="dark"]{
+  --bg:#16161a; --panel:#1f1f24; --ink:#ecebe6; --muted:#a3a29c; --line:#3a3a40;
+  --pwr12:#f06a5f; --pwr5:#f2a64a; --data:#6b9cff; --usb:#a78bfa; --bus:#4ade80;
+  --video:#f472b6; --rf:#9ca3af; --mech:#6f6e69;
+  --f-energy:#2a2a2e; --f-compute:#1e2a44; --f-sensor:#1c3326; --f-comm:#2c2442;
+  --f-power:#3a2220; --f-pilot:#3a2f1c; --f-ext:#26262b;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:1180px;margin:0 auto;padding:28px 16px 64px}
+h1{font-size:26px;margin:0 0 4px}
+h2{font-size:19px;margin:40px 0 10px;padding-top:8px;border-top:1px solid var(--line)}
+h3{font-size:16px;margin:22px 0 6px}
+p,li{max-width:80ch}
+.sub{color:var(--muted);margin:0 0 18px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px}
+.diagram{overflow-x:auto}
+.diagram svg{display:block;width:100%;min-width:880px;height:auto}
+.tbl{overflow-x:auto;margin:8px 0}
+table{border-collapse:collapse;width:100%;font-size:13.5px;background:var(--panel)}
+th,td{border:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}
+th{background:var(--f-ext);font-weight:600}
+td.num{text-align:right;white-space:nowrap}
+.tag{display:inline-block;font-size:12px;padding:1px 7px;border-radius:99px;border:1px solid var(--line);color:var(--muted)}
+.warn{border-left:4px solid var(--pwr5);background:var(--panel);padding:10px 14px;border-radius:6px;margin:12px 0}
+.legend{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:13px;margin-top:10px;color:var(--muted)}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+.legend i{display:inline-block;width:26px;height:0;border-top:3px solid}
+code{font-size:13px}
+svg text{fill:var(--ink);font-family:system-ui,-apple-system,"Segoe UI",sans-serif}
+.zone{fill:none;stroke:var(--mech);stroke-width:1.5}
+.zl{font-size:12px;font-weight:700;letter-spacing:.06em;fill:var(--muted)}
+.n{stroke:var(--line);stroke-width:1.2}
+.nt{font-size:13.5px;font-weight:650}
+.ns{font-size:11px;fill:var(--muted)}
+.e{fill:none;stroke-width:2.4}
+.el{font-size:10.5px;fill:var(--muted)}
+.p12{stroke:var(--pwr12);stroke-width:3.4}
+.p5{stroke:var(--pwr5);stroke-width:3}
+.da{stroke:var(--data)} .us{stroke:var(--usb)} .bu{stroke:var(--bus)}
+.vi{stroke:var(--video)} .rf{stroke:var(--rf);stroke-dasharray:6 4}
+.bh{fill:var(--pwr5);stroke:var(--panel);stroke-width:1.5}
+</style>
+</head>
+<body>
+<main>
+<h1>Architecture du système embarqué (schéma à bulles)</h1>
+<p class="sub">Hydro Devinci · MEBC 2027 · Pôle système embarqué · 12/12/2026</p>
+<div class="card diagram">
+<svg viewBox="0 92 1400 860" role="img" aria-label="Schéma à bulles de l'architecture embarquée">
+  <!-- ZONES -->
+  <rect class="zone" x="20" y="110" width="270" height="330" rx="14"/>
+  <text class="zl" x="34" y="132">BATTERIE DE SERVITUDE 12 V</text>
+  <rect class="zone" x="20" y="470" width="270" height="240" rx="14" stroke-dasharray="8 6"/>
+  <text class="zl" x="34" y="492">BATTERIES MOTEUR · pôle énergie</text>
+  <rect class="zone" x="320" y="110" width="640" height="830" rx="14"/>
+  <text class="zl" x="336" y="132">BOÎTIER ÉLECTRONIQUE · IP56 (REQ_62)</text>
+  <rect class="zone" x="1000" y="120" width="390" height="300" rx="14"/>
+  <text class="zl" x="1014" y="142">BOÎTIER PILOTE / ÉCRAN · IP56</text>
+  <rect x="540" y="250" width="240" height="370" rx="12" fill="none" stroke="var(--data)" stroke-width="1.2" stroke-dasharray="3 4"/>
+  <text class="zl" x="552" y="610" style="fill:var(--data)">PCB HAT maison (KiCad)</text>
+
+  <!-- 12 V -->
+  <path class="e p12" d="M145,206 V226"/>
+  <path class="e p12" d="M250,244 H300 V186 H350"/>
+  <text class="el" x="256" y="236">2,5 mm²</text>
+  <path class="e p12" d="M40,315 H30 V178 H40" stroke-dasharray="7 4"/>
+  <text class="el" x="24" y="300" transform="rotate(-90 24 300)">charge 14,6 V</text>
+  <path class="e p12" d="M520,186 H560"/>
+  <path class="e p12" d="M730,186 H770"/>
+  <text class="el" x="733" y="178">F2 5 A</text>
+  <path class="e p5" d="M900,150 V128 H1376 V355 H1340"/>
+  <text class="el" x="1000" y="115">F3 3 A · 5 V boîtier pilote · 2 × 1,5 mm²</text>
+  <!-- 5 V -->
+  <path class="e p5" d="M855,222 V238 H700 V250"/>
+  <text class="el" x="712" y="234">5 V · 8 A max</text>
+
+  <!-- data -->
+  <path class="e bu" d="M480,222 V262 H620 V280"/>
+  <text class="el" x="486" y="276">I²C : mesure V / I batterie</text>
+  <path class="e bu" d="M250,385 H300 V332 H350"/>
+  <text class="el" x="256" y="378">1-Wire</text>
+  <path class="e bu" d="M250,523 H310 V352 H350"/>
+  <text class="el" x="256" y="516">1-Wire</text>
+  <path class="e bu" d="M530,332 H560"/>
+  <path class="e da" d="M85,636 V655 H440 V484"/><path class="e da" d="M205,636 V655"/>
+  <text class="el" x="40" y="676">RS485 A/B · paire torsadée blindée 120 Ω</text>
+  <path class="e da" d="M530,452 H600 V384"/>
+  <text class="el" x="536" y="446">UART</text>
+  <path class="e bu" d="M790,332 H760"/>
+  <text class="el" x="764" y="324">I²C</text>
+  <path class="e da" d="M660,384 V480"/>
+  <text class="el" x="668" y="430">UART 3,3 V</text>
+  <text class="el" x="668" y="444">+ EN / BOOT</text>
+  <path class="e vi" d="M760,545 H990 V355 H1040"/>
+  <text class="el" x="800" y="539">câble mini-HDMI → HDMI 2–3 m</text>
+  <path class="e da" d="M760,510 H975 V188 H1040"/>
+  <text class="el" x="792" y="504">CAN via MCP2515 · cordon 5 V</text>
+  <path class="e bu" d="M1110,216 V240"/><path class="e bu" d="M1280,216 V240"/>
+  <path class="e us" d="M720,584 V780 H790"/>
+  <path class="e p5" d="M780,600 H865 V740"/>
+  <text class="el" x="790" y="594">5 V direct (≥ 1 mm²)</text>
+  <text class="el" x="726" y="680">USB OTG direct</text>
+  <text class="el" x="726" y="694">(sans hub)</text>
+  <path class="e rf" d="M940,770 H1010"/>
+  <path class="e rf" d="M920,740 V712 H1280 V742"/>
+  <text class="el" x="1030" y="706">coax · SMA de cloison</text>
+  <path class="e rf" d="M1090,798 V860"/>
+  <text class="el" x="1098" y="834">LTE</text>
+
+  <!-- bulkhead markers -->
+  <g>
+    <rect class="bh" x="314" y="180" width="12" height="12"/>
+    <rect class="bh" x="314" y="326" width="12" height="12"/>
+    <rect class="bh" x="314" y="346" width="12" height="12"/>
+    <rect class="bh" x="314" y="649" width="12" height="12"/>
+    <rect class="bh" x="954" y="122" width="12" height="12"/>
+    <rect class="bh" x="954" y="539" width="12" height="12"/>
+    <rect class="bh" x="954" y="504" width="12" height="12"/>
+    <rect class="bh" x="954" y="706" width="12" height="12"/>
+    <rect class="bh" x="954" y="764" width="12" height="12"/>
+  </g>
+
+  <!-- battery zone -->
+  <rect class="n" x="40" y="150" width="210" height="56" rx="28" fill="var(--f-power)" stroke="var(--pwr12)" stroke-width="2"/>
+  <text class="nt" x="145" y="174" text-anchor="middle">Batterie LFP 12,8 V</text>
+  <text class="ns" x="145" y="191" text-anchor="middle">20 Ah · 256 Wh · BMS intégré</text>
+  <rect class="n" x="50" y="226" width="200" height="40" rx="20" fill="var(--f-power)"/>
+  <text class="nt" x="150" y="244" text-anchor="middle">F0 · 10 A</text>
+  <text class="ns" x="150" y="258" text-anchor="middle">sur la borne + (REQ_58)</text>
+  <rect class="n" x="40" y="290" width="210" height="50" rx="25" fill="var(--f-ext)"/>
+  <text class="nt" x="145" y="311" text-anchor="middle">Prise de charge externe</text>
+  <text class="ns" x="145" y="327" text-anchor="middle">IP67 · fusible F5 10 A (REQ_189)</text>
+  <rect class="n" x="40" y="360" width="210" height="50" rx="25" fill="var(--f-sensor)"/>
+  <text class="nt" x="145" y="381" text-anchor="middle">Sonde T° batterie 12 V</text>
+  <text class="ns" x="145" y="397" text-anchor="middle">DS18B20 inox (REQ_67/68)</text>
+
+  <!-- motor BMS -->
+  <rect class="n" x="40" y="500" width="210" height="46" rx="23" fill="var(--f-sensor)"/>
+  <text class="nt" x="145" y="519" text-anchor="middle">Sonde T° batterie 48 V</text>
+  <text class="ns" x="145" y="535" text-anchor="middle">DS18B20 inox sur la paroi du pack</text>
+  <text class="ns" x="145" y="568" text-anchor="middle">BMS montés sur les batteries 48 V</text>
+  <rect class="n" x="30" y="580" width="110" height="56" rx="28" fill="var(--f-energy)"/>
+  <text class="nt" x="85" y="604" text-anchor="middle">BMS_1</text>
+  <text class="ns" x="85" y="620" text-anchor="middle">XDZN · addr 01</text>
+  <rect class="n" x="150" y="580" width="110" height="56" rx="28" fill="var(--f-energy)"/>
+  <text class="nt" x="205" y="604" text-anchor="middle">BMS_2</text>
+  <text class="ns" x="205" y="620" text-anchor="middle">XDZN · addr 02</text>
+
+  <!-- power row -->
+  <rect class="n" x="350" y="150" width="170" height="72" rx="36" fill="var(--f-power)"/>
+  <text class="nt" x="435" y="176" text-anchor="middle">Entrée 12 V</text>
+  <text class="ns" x="435" y="193" text-anchor="middle">D1 diode idéale · TVS</text>
+  <text class="ns" x="435" y="207" text-anchor="middle">INA226 + shunt 10 mΩ</text>
+  <rect class="n" x="560" y="150" width="170" height="72" rx="36" fill="var(--f-power)"/>
+  <text class="nt" x="645" y="180" text-anchor="middle">Boîte à fusibles</text>
+  <text class="ns" x="645" y="197" text-anchor="middle">6 voies · mini-lame</text>
+  <text class="ns" x="645" y="211" text-anchor="middle">+ barrette GND</text>
+  <rect class="n" x="770" y="150" width="170" height="72" rx="36" fill="var(--f-power)"/>
+  <text class="nt" x="855" y="180" text-anchor="middle">Buck 12 → 5 V</text>
+  <text class="ns" x="855" y="197" text-anchor="middle">≥ 8 A · unique pour tout le SE</text>
+  <text class="ns" x="855" y="211" text-anchor="middle">+ condos bulk 1000 µF</text>
+
+  <!-- compute / sensors -->
+  <rect class="n" x="350" y="300" width="180" height="64" rx="32" fill="var(--f-sensor)"/>
+  <text class="nt" x="440" y="326" text-anchor="middle">Bornier sondes T°</text>
+  <text class="ns" x="440" y="343" text-anchor="middle">bus 1-Wire · 12 V, 48 V, boîtier</text>
+  <rect class="n" x="350" y="420" width="180" height="64" rx="32" fill="var(--f-sensor)"/>
+  <text class="nt" x="440" y="446" text-anchor="middle">RS485 isolé</text>
+  <text class="ns" x="440" y="463" text-anchor="middle">ADM2587E (REQ_63)</text>
+  <rect class="n" x="560" y="280" width="200" height="104" rx="30" fill="var(--f-compute)"/>
+  <text class="nt" x="660" y="318" text-anchor="middle">ESP32-S3</text>
+  <text class="ns" x="660" y="336" text-anchor="middle">DevKitC-1 sur supports</text>
+  <text class="ns" x="660" y="351" text-anchor="middle">capteurs + BMS + énergie</text>
+  <text class="ns" x="660" y="366" text-anchor="middle">alerte T°</text>
+  <rect class="n" x="790" y="300" width="150" height="64" rx="32" fill="var(--f-sensor)"/>
+  <text class="nt" x="865" y="326" text-anchor="middle">IMU 9 axes</text>
+  <text class="ns" x="865" y="343" text-anchor="middle">BNO085 (Adafruit 4754)</text>
+  <rect class="n" x="560" y="480" width="200" height="104" rx="30" fill="var(--f-compute)"/>
+  <text class="nt" x="660" y="518" text-anchor="middle">Raspberry Pi Zero 2W</text>
+  <text class="ns" x="660" y="536" text-anchor="middle">IHM écran (HDMI)</text>
+  <text class="ns" x="660" y="551" text-anchor="middle">passerelle 4G / MQTT</text>
+  <text class="ns" x="660" y="566" text-anchor="middle">microSD 64 Go (lecture seule)</text>
+  <rect class="n" x="790" y="740" width="150" height="80" rx="30" fill="var(--f-comm)"/>
+  <text class="nt" x="865" y="770" text-anchor="middle">Module 4G</text>
+  <text class="ns" x="865" y="787" text-anchor="middle">SIM7600E-H</text>
+  <text class="ns" x="865" y="802" text-anchor="middle">LTE + GNSS · 5 V direct du HAT</text>
+
+  <!-- right column -->
+  <rect class="n" x="1040" y="160" width="300" height="56" rx="28" fill="var(--f-compute)"/>
+  <text class="nt" x="1190" y="184" text-anchor="middle">Nœud pilote ESP32-C3</text>
+  <text class="ns" x="1190" y="201" text-anchor="middle">transceiver CAN SN65HVD230 · alimenté en 5 V</text>
+  <rect class="n" x="1040" y="240" width="140" height="56" rx="28" fill="var(--f-pilot)"/>
+  <text class="nt" x="1110" y="264" text-anchor="middle">Boutons ×5+</text>
+  <text class="ns" x="1110" y="280" text-anchor="middle">IP67, extensible</text>
+  <rect class="n" x="1200" y="240" width="160" height="56" rx="28" fill="var(--f-pilot)"/>
+  <text class="nt" x="1280" y="264" text-anchor="middle">Voyants LED ×4+</text>
+  <text class="ns" x="1280" y="280" text-anchor="middle">rouge = alerte T° (REQ_68)</text>
+  <rect class="n" x="1040" y="320" width="300" height="70" rx="35" fill="var(--f-pilot)"/>
+  <text class="nt" x="1190" y="350" text-anchor="middle">Écran 10,1" HDMI</text>
+  <text class="ns" x="1190" y="368" text-anchor="middle">5 V ≈ 2 A · condo 1000 µF sur place</text>
+  <rect class="n" x="1010" y="742" width="160" height="56" rx="28" fill="var(--f-ext)"/>
+  <text class="nt" x="1090" y="766" text-anchor="middle">Antenne 4G</text>
+  <text class="ns" x="1090" y="783" text-anchor="middle">SMA · 700 MHz–2,7 GHz</text>
+  <rect class="n" x="1200" y="742" width="160" height="56" rx="28" fill="var(--f-ext)"/>
+  <text class="nt" x="1280" y="766" text-anchor="middle">Antenne GNSS</text>
+  <text class="ns" x="1280" y="783" text-anchor="middle">active 3,3 V · SMA</text>
+  <rect class="n" x="1010" y="860" width="350" height="64" rx="32" fill="var(--f-ext)"/>
+  <text class="nt" x="1185" y="887" text-anchor="middle">Réseau 4G → broker MQTT</text>
+  <text class="ns" x="1185" y="905" text-anchor="middle">→ dashboard sol (Docker, localhost:8050)</text>
+</svg>
+<div class="legend">
+  <span><i style="border-color:var(--pwr12)"></i>12 V (pointillé : charge)</span>
+  <span><i style="border-color:var(--pwr5)"></i>5 V</span>
+  <span><i style="border-color:var(--data)"></i>UART / RS485</span>
+  <span><i style="border-color:var(--bus)"></i>I²C / 1-Wire / GPIO</span>
+  <span><i style="border-color:var(--usb)"></i>USB</span>
+  <span><i style="border-color:var(--video)"></i>HDMI</span>
+  <span><i style="border-color:var(--rf);border-top-style:dashed"></i>RF coaxial</span>
+  <span><b style="display:inline-block;width:11px;height:11px;background:var(--pwr5)"></b>&nbsp;traversée de cloison (presse-étoupe ou connecteur IP67)</span>
+</div>
+</div>
+
+</main>
+</body>
+</html>
