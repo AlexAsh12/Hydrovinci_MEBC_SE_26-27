@@ -19,7 +19,8 @@ fi
 
 NOM=hydro-mebc
 UTILISATEUR=${SUDO_USER:-hydro}
-METRIQUE_4G=700   # Wi-Fi : 600 -> le Wi-Fi passe avant la 4G quand il est la
+METRIQUE_4G=700        # IPv4 ; Wi-Fi : 600 -> le Wi-Fi passe avant la 4G quand il est la
+METRIQUE_4G_IPV6=2000  # IPv6 ; Wi-Fi : 1024 (route posee par le noyau) -> idem en IPv6
 
 echo "== Module SIM7600 en mode carte reseau USB (RNDIS)"
 if lsusb | grep -qi "1e0e:9001"; then
@@ -63,7 +64,7 @@ nmcli connection add type ethernet ifname usb0 con-name sim7600-4g \
     connection.autoconnect yes connection.autoconnect-priority 10 \
     connection.metered yes \
     ipv4.method auto ipv4.route-metric "$METRIQUE_4G" \
-    ipv6.method auto ipv6.route-metric "$METRIQUE_4G" >/dev/null
+    ipv6.method auto ipv6.route-metric "$METRIQUE_4G_IPV6" >/dev/null
 nmcli connection up sim7600-4g >/dev/null 2>&1 || echo "(usb0 pas encore la : la connexion se fera toute seule)"
 
 echo "== Paquet Tailscale (depot officiel)"
