@@ -508,6 +508,14 @@
     finAlerte = performance.now() + 15000;
   }
 
+  /* Pages servies : si elles changent (mise a jour puis redemarrage du
+   * service), on recharge, sinon l'ecran HDMI garderait l'ancienne version */
+  let versionWeb = null;
+  function surVersion(m) {
+    if (versionWeb === null) versionWeb = m.web;
+    else if (m.web !== versionWeb) location.reload();
+  }
+
   function surMessage(ev) {
     let m;
     try { m = JSON.parse(ev.data); } catch (e) { return; }
@@ -529,6 +537,7 @@
       case 'gps': surGps(m); break;
       case 'sim': surSim(m); break;
       case 'reseau': surReseau(m); break;
+      case 'version': surVersion(m); break;
       case 'sms': surSms(m); break;
       case 'carte': surCarte(m); break;
       case 'etat':

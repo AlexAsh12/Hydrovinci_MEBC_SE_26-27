@@ -120,7 +120,7 @@ static int esp_present;
 /* Dernier evenement de chaque sorte, envoye a tout nouveau client */
 enum {
     D_HELLO, D_HB, D_IMU, D_MOUV, D_BMS1, D_BMS2, D_POWER, D_TEMP, D_PILOT,
-    D_CARTE, D_SIM, D_GPS, D_VITESSE, D_SMS, D_RESEAU, NB_DERNIERS
+    D_CARTE, D_SIM, D_GPS, D_VITESSE, D_SMS, D_RESEAU, D_VERSION, NB_DERNIERS
 };
 static char derniers[NB_DERNIERS][TAILLE_EVENEMENT];
 
@@ -1238,6 +1238,17 @@ static int charger_fichiers(const char *dossier)
         }
         fclose(f);
     }
+    /* Empreinte des pages servies, envoyee a chaque ecran qui se connecte :
+     * apres une mise a jour et un redemarrage du service, un ecran ouvert
+     * depuis longtemps (HDMI) voit qu'elle a change et recharge la page */
+    uint64_t h = 1469598103934665603ull;  /* FNV-1a 64 bits */
+    for (size_t i = 0; i < NB_FICHIERS; ++i) {
+        for (size_t k = 0; k < fichiers[i].taille; ++k) {
+            h = (h ^ (unsigned char)fichiers[i].data[k]) * 1099511628211ull;
+        }
+    }
+    snprintf(derniers[D_VERSION], sizeof derniers[D_VERSION], "{\"t\":\"version\",\"web\":\"%016llx\"}",
+             (unsigned long long)h);
     return 0;
 }
 
