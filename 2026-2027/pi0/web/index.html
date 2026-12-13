@@ -15,7 +15,8 @@
   <div class="marque">HYDROVINCI <span>SE</span></div>
   <div id="liaison" class="pastille inconnu">Connexion…</div>
   <div class="infos">
-    <span id="sim" class="etat-sim">4G —</span>
+    <span id="internet" class="etat-sim" title="Lien qui porte Internet en ce moment">Internet —</span>
+    <span id="sim" class="etat-sim" title="Module 4G : réseau mobile et signal">SIM —</span>
     <span id="gps">GPS —</span>
     <span id="lien">UART —</span>
     <span id="fw">fw —</span>
@@ -31,6 +32,12 @@
   <button type="submit">Envoyer</button>
   <span id="envoi-etat" class="envoi-etat"></span>
 </form>
+<div id="choix-reseau" class="choix-reseau">
+  <span>Internet en priorité :</span>
+  <button type="button" data-priorite="wifi">Wi-Fi</button>
+  <button type="button" data-priorite="4g">4G</button>
+  <span id="reseau-etat" class="reseau-etat">l'autre lien prend le relais s'il n'a pas Internet</span>
+</div>
 
 <main class="grille">
   <section class="panneau vitesse" id="p-vitesse">

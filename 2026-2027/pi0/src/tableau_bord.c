@@ -15,9 +15,10 @@
  *
  * Securite :
  *   - n'ecoute que sur 127.0.0.1 par defaut (ecran de la Pi uniquement)
- *   - rien de ce que le navigateur envoie ne va a l'ESP ; seule ecriture
- *     possible : POST /message (texte affiche au pilote, 300 octets au plus,
- *     en-tete X-Hydrovinci obligatoire)
+ *   - rien de ce que le navigateur envoie ne va a l'ESP ; seules ecritures
+ *     possibles, avec l'en-tete X-Hydrovinci obligatoire : POST /message
+ *     (texte affiche au pilote, 300 octets au plus) et POST /reseau
+ *     (priorite Wi-Fi / 4G, corps "wifi" ou "4g")
  *   - seuls quelques fichiers fixes, charges en memoire au demarrage, sont
  *     servis : aucun chemin venant du navigateur ne touche le disque
  *   - requete limitee en taille et en temps, nombre de clients limite,
@@ -45,6 +46,7 @@
 #include "carte_zones.h"
 #include "env.h"
 #include "kalman_vitesse.h"
+#include "reseau.h"
 #include "protocole.h"
 #include "sim7600.h"
 #include "sms_commandes.h"
@@ -118,7 +120,7 @@ static int esp_present;
 /* Dernier evenement de chaque sorte, envoye a tout nouveau client */
 enum {
     D_HELLO, D_HB, D_IMU, D_MOUV, D_BMS1, D_BMS2, D_POWER, D_TEMP, D_PILOT,
-    D_CARTE, D_SIM, D_GPS, D_VITESSE, D_SMS, NB_DERNIERS
+    D_CARTE, D_SIM, D_GPS, D_VITESSE, D_SMS, D_RESEAU, NB_DERNIERS
 };
 static char derniers[NB_DERNIERS][TAILLE_EVENEMENT];
 
@@ -141,6 +143,8 @@ static uint64_t t_puissance;
 #define MAX_ZONES_CARTE 8
 
 static sim7600_t sim;
+static reseau_t reseau;   /* Wi-Fi / 4G : lien actif et priorite */
+#define PERIODE_RESEAU_MS 5000u
 static int sim_actif = 1;
 static kalman_vitesse_t kalman;
 static trace_t trace;
@@ -181,6 +185,12 @@ static void journal(const char *format, ...)
 }
 
 static void bn_journal(void *ctx, const char *texte)
+{
+    (void)ctx;
+    journal("%s", texte);
+}
+
+static void rs_journal(void *ctx, const char *texte)
 {
     (void)ctx;
     journal("%s", texte);
@@ -713,6 +723,15 @@ static void diffuser_sim(void)
     memoriser_et_diffuser(D_SIM, &s);
 }
 
+static void diffuser_reseau(void)
+{
+    char tampon[256];
+    json_t s = {tampon, sizeof tampon, 0, 0};
+    s.pos = rs_json(&reseau, tampon, sizeof tampon);
+    s.erreur = s.pos == 0;
+    memoriser_et_diffuser(D_RESEAU, &s);
+}
+
 /* ------------------------------------------------------------------ */
 /* Carte reelle (carte/zones.conf et carte/tuiles)                     */
 /* ------------------------------------------------------------------ */
@@ -999,6 +1018,29 @@ static void recevoir_message(client_t *c, const char *entetes)
     repondre_erreur(c, "200 OK");
 }
 
+/* POST /reseau : priorite "wifi" ou "4g" (meme protection que /message) */
+static void recevoir_priorite(client_t *c, const char *entetes)
+{
+    if (!entete(entetes, "X-Hydrovinci")) {
+        repondre_erreur(c, "403 Forbidden");
+        return;
+    }
+    char *corps = strstr(entetes, "\r\n\r\n");
+    const long n = longueur_corps(entetes);
+    if (!corps || n <= 0) {
+        repondre_erreur(c, "400 Bad Request");
+        return;
+    }
+    corps += 4;
+    corps[n] = '\0';
+    if (rs_definir_priorite(&reseau, rs_lire_priorite(corps), maintenant_ms()) != 0) {
+        repondre_erreur(c, "400 Bad Request");
+        return;
+    }
+    diffuser_reseau();
+    repondre_erreur(c, "200 OK");
+}
+
 static void traiter_requete(client_t *c)
 {
     char *fin_ligne = strstr(c->requete, "\r\n");
@@ -1029,6 +1071,10 @@ static void traiter_requete(client_t *c)
     }
     if (strcmp(methode, "POST") == 0 && strcmp(chemin, "/message") == 0) {
         recevoir_message(c, entetes);
+        return;
+    }
+    if (strcmp(methode, "POST") == 0 && strcmp(chemin, "/reseau") == 0) {
+        recevoir_priorite(c, entetes);
         return;
     }
     if (strcmp(methode, "GET") != 0) {
@@ -1211,7 +1257,9 @@ static void usage(const char *nom)
            "  --sans-sim        ne pas utiliser le module 4G/GPS\n"
            "  --boite-noire DOSSIER  enregistrements (defaut $STATE_DIRECTORY donne par\n"
            "                    systemd, sinon ./boite_noire)\n"
-           "  --sans-boite-noire     ne rien enregistrer\n",
+           "  --sans-boite-noire     ne rien enregistrer\n"
+           "  --sans-bascule    affiche le lien Wi-Fi / 4G sans jamais changer la priorite\n"
+           "                    (pour une 2e instance d'essai a cote du service)\n",
            nom, (unsigned long)PROTO_VITESSE_DEFAUT);
 }
 
@@ -1225,6 +1273,7 @@ int main(int argc, char **argv)
     const char *dossier_boite = getenv("STATE_DIRECTORY");  /* StateDirectory= du service */
     if (!dossier_boite || !dossier_boite[0] || strchr(dossier_boite, ':')) dossier_boite = "boite_noire";
     int port_http = 8080;
+    int bascule = 1;
 
     for (int i = 1; i < argc; ++i) {
         const int reste = i + 1 < argc;
@@ -1252,6 +1301,8 @@ int main(int argc, char **argv)
             dossier_boite = argv[++i];
         } else if (!strcmp(argv[i], "--sans-boite-noire")) {
             dossier_boite = NULL;
+        } else if (!strcmp(argv[i], "--sans-bascule")) {
+            bascule = 0;
         } else {
             usage(argv[0]);
             return strcmp(argv[i], "--aide") == 0 ? 0 : 2;
@@ -1269,6 +1320,9 @@ int main(int argc, char **argv)
     }
     charger_noms(fichier_noms);
     charger_carte();
+    /* Priorite gardee a cote de la boite noire (seul dossier inscriptible) */
+    rs_init(&reseau, dossier_boite, rs_journal, NULL);
+    reseau.bascule_active = bascule;
 
     kv_init(&kalman);
     trace_init(&trace, PAS_TRACE_M);
@@ -1301,7 +1355,7 @@ int main(int argc, char **argv)
     journal("tableau de bord sur http://%s:%d/", adresse, port_http);
     notifier_systemd("READY=1");
 
-    uint64_t dernier_etat = 0, derniere_vitesse = 0, derniere_tentative_uart = maintenant_ms();
+    uint64_t dernier_etat = 0, derniere_vitesse = 0, dernier_reseau = 0, derniere_tentative_uart = maintenant_ms();
 
     while (!arret) {
         struct pollfd pf[3 + MAX_CLIENTS];
@@ -1387,6 +1441,10 @@ int main(int argc, char **argv)
             notifier_systemd("WATCHDOG=1");
             diffuser_sim();
         }
+        if (rs_tick(&reseau, t) || t - dernier_reseau >= PERIODE_RESEAU_MS) {
+            dernier_reseau = t;
+            diffuser_reseau();
+        }
         if (t - derniere_vitesse >= PERIODE_VITESSE_MS) {
             derniere_vitesse = t;
             diffuser_vitesse(maintenant_ms());
@@ -1398,6 +1456,7 @@ int main(int argc, char **argv)
         fermer_client(&clients[i]);
     }
     sim7600_fermer(&sim);
+    rs_fermer(&reseau);
     close(fd_ecoute);
     if (fd_uart >= 0) {
         uart_fermer(fd_uart);

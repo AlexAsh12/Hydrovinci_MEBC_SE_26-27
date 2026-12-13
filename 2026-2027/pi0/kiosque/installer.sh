@@ -3,6 +3,7 @@
 #   - UART materiel pour l'ESP32 (sans console serie, Bluetooth coupe)
 #   - module 4G/GPS SIM7600 en USB laisse a tableau_bord (pas a ModemManager)
 #   - compile tableau_bord et le lance au demarrage (service systemd)
+#   - laisse tableau_bord choisir la priorite Wi-Fi / 4G (regle polkit)
 #   - affiche la page en plein ecran sur le HDMI des la mise sous tension
 #     (connexion automatique sur tty1 + cage + Chromium)
 #
@@ -61,6 +62,22 @@ cat > /etc/udev/rules.d/77-hydrovinci-sim7600.rules <<'EOF'
 ATTRS{idVendor}=="1e0e", ENV{ID_MM_DEVICE_IGNORE}="1"
 EOF
 udevadm control --reload-rules || true
+
+echo "== Priorite Wi-Fi / 4G choisie depuis le tableau de bord"
+# tableau_bord passe la 4G devant ou derriere le Wi-Fi (nmcli device modify
+# usb0 ipv4.route-metric ...) : NetworkManager le permet a son utilisateur
+# sans mot de passe, et rien d'autre (pas de modification des profils).
+mkdir -p /etc/polkit-1/rules.d
+cat > /etc/polkit-1/rules.d/50-hydrovinci-reseau.rules <<EOF
+// tableau_bord ($UTILISATEUR) : priorite Wi-Fi / 4G (voir pi0/src/reseau.h)
+polkit.addRule(function(action, subject) {
+    if (action.id == "org.freedesktop.NetworkManager.network-control" &&
+        subject.user == "$UTILISATEUR") {
+        return polkit.Result.YES;
+    }
+});
+EOF
+chmod 644 /etc/polkit-1/rules.d/50-hydrovinci-reseau.rules
 
 echo "== Demarrage plus rapide"
 # cloud-init n'a servi qu'au premier demarrage (reglages de Raspberry Pi

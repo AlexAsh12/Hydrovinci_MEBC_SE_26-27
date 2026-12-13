@@ -46,6 +46,7 @@ html.kiosque, html.kiosque * { cursor: none; }
 .marque span { color: var(--accent); }
 
 .infos { margin-left: auto; display: flex; gap: 2.5vmin; color: var(--doux); }
+.infos > span, .pastille { white-space: nowrap; }
 
 .pastille {
   padding: 0.3em 0.9em;
@@ -262,7 +263,29 @@ canvas {
 .envoi-etat { color: var(--accent); white-space: nowrap; }
 html.kiosque .envoi-sol { display: none; }
 
-/* ---------- Etat 4G dans la barre ---------- */
+/* Priorite Wi-Fi / 4G : station au sol seulement */
+.choix-reseau {
+  display: flex;
+  gap: 1vmin;
+  align-items: center;
+  margin: 1vmin var(--ecart) 0;
+  color: var(--doux);
+}
+.choix-reseau button {
+  padding: 0.4em 1em;
+  font: inherit;
+  color: var(--accent);
+  background: transparent;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  cursor: pointer;
+}
+.choix-reseau button.choisi { color: #000; background: var(--accent); font-weight: 700; }
+.reseau-etat { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.reseau-etat.attention { color: var(--attention); }
+html.kiosque .choix-reseau { display: none; }
+
+/* ---------- Internet, SIM et GPS dans la barre ---------- */
 
 .etat-sim.ok { color: var(--ok); }
 .etat-sim.attention { color: var(--attention); }

@@ -216,6 +216,28 @@ Au sol : installer Tailscale sur le PC, se connecter au même compte, puis
 - Revenir au mode USB d'origine du module (sans `usb0`) : envoyer
   `AT+CUSBPIDSWITCH=9001,1,1` sur un port AT libre du SIM7600.
 
+### Wi-Fi ou 4G
+
+En haut de la page : **Internet : Wi-Fi** ou **Internet : 4G**, le lien
+qui porte Internet en ce moment (à ne pas confondre avec **SIM 4G ▂▄▆█**,
+l'état du module sur le réseau mobile). Au survol : l'état de chaque lien.
+
+Sous le message au pilote (absent de l'écran du bateau) : **Internet en
+priorité : Wi-Fi | 4G**. Les deux liens restent connectés, seul l'ordre
+change, donc tout (Tailscale, station au sol, SMS) marche par l'un comme
+par l'autre :
+
+- la Pi teste Internet sur chaque lien toutes les 20 s (~500 octets) ;
+- si le lien prioritaire n'a plus Internet (deux tests ratés, ~40 s),
+  l'autre prend le relais : **Internet : Wi-Fi (secours)** en orange ;
+- il reprend la main dès qu'il remarche (deux tests réussis) ;
+- le choix est gardé après un redémarrage.
+
+Priorité 4G : tout le trafic passe par la SIM (forfait), ~6 Mo par heure
+avec la page ouverte au sol. Le changement de priorité est autorisé par
+une règle posée par `sudo ./kiosque/installer.sh` ; sans elle, la page
+affiche « bascule impossible ».
+
 ## Tests de robustesse et de performance
 
 | Commande | Ce qu'elle vérifie | Durée |

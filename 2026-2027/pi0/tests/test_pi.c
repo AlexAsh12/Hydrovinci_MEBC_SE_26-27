@@ -1,6 +1,6 @@
 /* Tests des modules de la Pi sans materiel : .env, analyse AT, Kalman,
- * trace GPS, commandes SMS, dialogue avec un faux module SIM7600 et boite
- * noire (dans un dossier temporaire). Compilent sur Linux (make test). */
+ * trace GPS, commandes SMS, dialogue avec un faux module SIM7600, boite
+ * noire (dans un dossier temporaire) et priorite Wi-Fi / 4G. Compilent sur Linux (make test). */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,6 +13,7 @@
 #include "carte_zones.h"
 #include "env.h"
 #include "kalman_vitesse.h"
+#include "reseau.h"
 #include "sim_analyse.h"
 #include "sim_moteur.h"
 #include "sms_commandes.h"
@@ -788,6 +789,146 @@ static void test_boite_noire(void)
     VERIF(system(commande) == 0);
 }
 
+static void ecrire_fichier(const char *chemin, const char *texte)
+{
+    FILE *f = fopen(chemin, "w");
+    VERIF(f != NULL);
+    if (!f) return;
+    fputs(texte, f);
+    fclose(f);
+}
+
+static void test_reseau(void)
+{
+    static const char *const ifaces[RS_NB] = {"wlan0", "usb0"};
+    static const char entete[] =
+        "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n";
+    char texte[1024], actif[16];
+    long m[RS_NB];
+
+    /* Routes : la plus petite metrique par defaut gagne */
+    snprintf(texte, sizeof texte, "%s%s", entete,
+             "wlan0\t00000000\t010AA8C0\t0003\t0\t0\t600\t00000000\t0\t0\t0\n"
+             "usb0\t00000000\t01E1A8C0\t0003\t0\t0\t700\t00000000\t0\t0\t0\n"
+             "wlan0\t000AA8C0\t00000000\t0001\t0\t0\t100\t00FFFFFF\t0\t0\t0\n");
+    rs_lire_routes(texte, ifaces, actif, sizeof actif, m);
+    TEXTE(actif, "wlan0");
+    VERIF(m[RS_WIFI] == 600 && m[RS_4G] == 700);
+    snprintf(texte, sizeof texte, "%s%s", entete,
+             "wlan0\t00000000\t010AA8C0\t0003\t0\t0\t600\t00000000\t0\t0\t0\n"
+             "usb0\t00000000\t01E1A8C0\t0003\t0\t0\t500\t00000000\t0\t0\t0\n");
+    rs_lire_routes(texte, ifaces, actif, sizeof actif, m);
+    TEXTE(actif, "usb0");
+    /* Route descendue (drapeau UP absent) ou sans route par defaut */
+    snprintf(texte, sizeof texte, "%s%s", entete,
+             "usb0\t00000000\t01E1A8C0\t0002\t0\t0\t500\t00000000\t0\t0\t0\n"
+             "wlan0\t000AA8C0\t00000000\t0001\t0\t0\t600\t00FFFFFF\t0\t0\t0\n");
+    rs_lire_routes(texte, ifaces, actif, sizeof actif, m);
+    TEXTE(actif, "");
+    VERIF(m[RS_WIFI] == -1 && m[RS_4G] == -1);
+    rs_lire_routes(NULL, ifaces, actif, sizeof actif, m);
+    TEXTE(actif, "");
+    rs_lire_routes("pas un tableau\nn'importe quoi 12\n", ifaces, actif, sizeof actif, m);
+    TEXTE(actif, "");
+
+    TEXTE(rs_sorte("wlan0"), "wifi");
+    TEXTE(rs_sorte("usb0"), "4g");
+    TEXTE(rs_sorte("wwan0"), "4g");
+    TEXTE(rs_sorte("eth0"), "filaire");
+    TEXTE(rs_sorte("tailscale0"), "autre");
+    TEXTE(rs_sorte(""), "aucun");
+
+    /* Decision : la priorite, sauf si le lien prefere n'a pas Internet */
+    VERIF(!rs_4g_devant(RS_WIFI, RS_OK, RS_OK));
+    VERIF(rs_4g_devant(RS_WIFI, RS_COUPE, RS_OK));
+    VERIF(rs_4g_devant(RS_WIFI, RS_ABSENT, RS_OK));
+    VERIF(!rs_4g_devant(RS_WIFI, RS_COUPE, RS_COUPE));
+    VERIF(!rs_4g_devant(RS_WIFI, RS_INCONNU, RS_OK));
+    VERIF(rs_4g_devant(RS_4G, RS_OK, RS_OK));
+    VERIF(!rs_4g_devant(RS_4G, RS_OK, RS_COUPE));  /* antenne debranchee : Wi-Fi */
+    VERIF(!rs_4g_devant(RS_4G, RS_OK, RS_ABSENT));
+    VERIF(rs_4g_devant(RS_4G, RS_COUPE, RS_COUPE));
+    VERIF(rs_4g_devant(RS_4G, RS_ABSENT, RS_INCONNU));
+
+    VERIF(rs_lire_priorite("4g") == RS_4G);
+    VERIF(rs_lire_priorite(" 4G\n") == RS_4G);
+    VERIF(rs_lire_priorite("wifi\n") == RS_WIFI);
+    VERIF(rs_lire_priorite("Wi-Fi") == RS_WIFI);
+    VERIF(rs_lire_priorite("4g5") == -1);
+    VERIF(rs_lire_priorite("") == -1);
+    VERIF(rs_lire_priorite(NULL) == -1);
+
+    /* Hysteresis : deux resultats contraires de suite pour changer */
+    int c = 0, e = RS_INCONNU;
+    e = rs_nouvel_etat(e, &c, RS_OK);
+    VERIF(e == RS_OK);
+    e = rs_nouvel_etat(e, &c, RS_COUPE);
+    VERIF(e == RS_OK);
+    e = rs_nouvel_etat(e, &c, RS_OK);
+    VERIF(e == RS_OK && c == 0);
+    e = rs_nouvel_etat(e, &c, RS_COUPE);
+    e = rs_nouvel_etat(e, &c, RS_COUPE);
+    VERIF(e == RS_COUPE);
+    e = rs_nouvel_etat(e, &c, RS_ABSENT);
+    VERIF(e == RS_ABSENT);
+    e = rs_nouvel_etat(e, &c, RS_COUPE);
+    VERIF(e == RS_COUPE);
+
+    /* Module complet sur un faux /proc/net/route, sans nmcli */
+    char dossier[] = "/tmp/test_reseau_XXXXXX";
+    VERIF(mkdtemp(dossier) != NULL);
+    char routes[160], prio[160];
+    snprintf(routes, sizeof routes, "%s/route", dossier);
+    snprintf(prio, sizeof prio, "%s/priorite_reseau", dossier);
+    snprintf(texte, sizeof texte, "%s%s", entete,
+             "wlan0\t00000000\t010AA8C0\t0003\t0\t0\t600\t00000000\t0\t0\t0\n"
+             "usb0\t00000000\t01E1A8C0\t0003\t0\t0\t700\t00000000\t0\t0\t0\n");
+    ecrire_fichier(routes, texte);
+    static reseau_t r;
+    rs_init(&r, dossier, NULL, NULL);
+    r.fichier_routes = routes;
+    r.bascule_active = 0;
+    r.prochain_test = UINT64_MAX;  /* pas de vrai test d'Internet ici */
+    VERIF(r.priorite == RS_WIFI);
+    VERIF(rs_tick(&r, 1000) == 1);  /* lien actif decouvert */
+    TEXTE(r.actif, "wlan0");
+    VERIF(r.metrique_4g == 700 && !r.devant_4g);
+    char json[256];
+    VERIF(rs_json(&r, json, sizeof json) > 0);
+    TEXTE(json, "{\"t\":\"reseau\",\"actif\":\"wifi\",\"iface\":\"wlan0\",\"priorite\":\"wifi\","
+                "\"wifi\":2,\"4g\":2,\"bascule\":1}");
+    VERIF(rs_json(&r, json, 10) == 0);
+
+    /* Priorite 4G : gardee sur le disque, relue au demarrage suivant */
+    VERIF(rs_definir_priorite(&r, RS_4G, 2000) == 0);
+    VERIF(rs_definir_priorite(&r, 7, 2000) == -1);
+    r.prochain_test = UINT64_MAX;
+    rs_tick(&r, 2000);
+    VERIF(r.devant_4g == 1);
+    TEXTE(lire_tout(prio), "4g\n");
+    static reseau_t r2;
+    rs_init(&r2, dossier, NULL, NULL);
+    VERIF(r2.priorite == RS_4G);
+
+    /* La 4G perd sa route : absente, le Wi-Fi repasse devant */
+    snprintf(texte, sizeof texte, "%s%s", entete,
+             "wlan0\t00000000\t010AA8C0\t0003\t0\t0\t600\t00000000\t0\t0\t0\n");
+    ecrire_fichier(routes, texte);
+    VERIF(rs_tick(&r, 3000) == 1);
+    VERIF(r.etat[RS_4G] == RS_ABSENT && r.metrique_4g == -1 && !r.devant_4g);
+    VERIF(strstr((rs_json(&r, json, sizeof json), json), "\"4g\":-1") != NULL);
+
+    /* Sans dossier : priorite non gardee, pas d'erreur */
+    rs_init(&r2, NULL, NULL, NULL);
+    VERIF(rs_definir_priorite(&r2, RS_4G, 1) == 0 && r2.priorite == RS_4G);
+    rs_fermer(&r);
+    rs_fermer(&r2);
+
+    char commande[160];
+    snprintf(commande, sizeof commande, "rm -rf '%s'", dossier);
+    VERIF(system(commande) == 0);
+}
+
 int main(int argc, char **argv)
 {
     bavard = argc > 1 && strcmp(argv[1], "-v") == 0;
@@ -799,6 +940,7 @@ int main(int argc, char **argv)
     test_sms_commandes();
     test_moteur();
     test_boite_noire();
+    test_reseau();
     printf("%d verifications, %d echec(s)\n", verifs, echecs);
     return echecs ? 1 : 0;
 }

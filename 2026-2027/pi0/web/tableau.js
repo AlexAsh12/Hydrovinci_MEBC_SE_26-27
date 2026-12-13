@@ -187,7 +187,7 @@
   /* ------------------------------------------------------------------ */
 
   const PERIME_MS = 1500;
-  const vu = { imu: 0, mouv: 0, bms1: 0, bms2: 0, power: 0, temp: 0, etat: 0, vitesse: 0, sim: 0, gps: 0, hb: 0 };
+  const vu = { imu: 0, mouv: 0, bms1: 0, bms2: 0, power: 0, temp: 0, etat: 0, vitesse: 0, sim: 0, gps: 0, hb: 0, reseau: 0 };
 
   function signe(v, decimales) { return (v > 0 ? '+' : '') + v.toFixed(decimales); }
 
@@ -360,7 +360,7 @@
     else if (m.carte === 'pin') t = 'SIM : code PIN';
     else if (m.carte === 'bloquee') t = 'SIM bloquée (PUK)';
     else if (!m.reseau) t = 'Pas de réseau ' + barres(m.signal);
-    else { t = (m.techno || 'Réseau') + ' ' + barres(m.signal) + (m.operateur ? ' ' + m.operateur : ''); niveau = 'ok'; }
+    else { t = 'SIM ' + (m.techno || 'réseau') + ' ' + barres(m.signal) + (m.operateur ? ' ' + m.operateur : ''); niveau = 'ok'; }
     if (m.attente > 0) t += ' · ' + m.attente + ' SMS en attente';
     const el = $('sim');
     texte(el, t);
@@ -372,6 +372,57 @@
     texte(g, !present ? 'GPS —' : m.fix ? 'GPS ok' : m.gps ? 'GPS : recherche' : 'GPS éteint');
     classe(g, 'ok', present && m.fix);
     classe(g, 'attention', present && !m.fix);
+  }
+
+  /* Lien qui porte Internet (Wi-Fi ou 4G), different de l'etat du module 4G :
+   * la SIM peut etre accrochee au reseau mobile pendant qu'Internet passe
+   * par le Wi-Fi. Etat d'un lien : -1 absent, 0 sans Internet, 1 ok, 2 en test */
+  const NOMS_LIEN = { wifi: 'Wi-Fi', '4g': '4G', filaire: 'Ethernet', autre: 'autre lien' };
+  function etatLien(e) { return e === 1 ? 'ok' : e === 0 ? 'sans Internet' : e === -1 ? 'absent' : 'en test'; }
+
+  function surReseau(m) {
+    vu.reseau = performance.now();
+    const actif = m.actif, nom = NOMS_LIEN[actif];
+    const testActif = actif === 'wifi' ? m.wifi : actif === '4g' ? m['4g'] : 1;
+    let t, ok = false;
+    if (!nom) t = 'Hors ligne';
+    else if (testActif === 0) t = nom + ' sans Internet';
+    else {
+      t = 'Internet : ' + nom;
+      ok = actif === m.priorite || (actif !== 'wifi' && actif !== '4g');
+      if (!ok) t += ' (secours)';
+    }
+    const el = $('internet');
+    texte(el, t);
+    classe(el, 'ok', ok);
+    classe(el, 'attention', !ok);
+    el.title = 'Wi-Fi : ' + etatLien(m.wifi) + ' · 4G : ' + etatLien(m['4g']) +
+      ' · priorité ' + NOMS_LIEN[m.priorite] + (m.bascule ? '' : ' · bascule impossible (relancer kiosque/installer.sh)');
+
+    for (const b of document.querySelectorAll('#choix-reseau button')) classe(b, 'choisi', b.dataset.priorite === m.priorite);
+    const autre = m.priorite === 'wifi' ? '4g' : 'wifi';
+    let explication = "l'autre lien prend le relais s'il n'a pas Internet", alerte = false;
+    if (!m.bascule) { explication = 'bascule impossible : relancer sudo ./kiosque/installer.sh'; alerte = true; }
+    else if (m[m.priorite] === 0 || m[m.priorite] === -1) {
+      explication = NOMS_LIEN[m.priorite] + ' ' + etatLien(m[m.priorite]) +
+        (m[autre] === 1 ? ' : ' + NOMS_LIEN[autre] + ' utilisé' : '');
+      alerte = true;
+    }
+    const e = $('reseau-etat');
+    texte(e, explication);
+    classe(e, 'attention', alerte);
+  }
+
+  for (const b of document.querySelectorAll('#choix-reseau button')) {
+    b.addEventListener('click', () => {
+      texte($('reseau-etat'), 'changement…');
+      fetch('/reseau', {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8', 'X-Hydrovinci': '1' },
+        body: b.dataset.priorite,
+      }).then((r) => { if (!r.ok) throw new Error(r.status); })
+        .catch((err) => texte($('reseau-etat'), 'échec (' + err.message + ')'));
+    });
   }
 
   /* Pourquoi pas de vitesse / pas de carte */
@@ -477,6 +528,7 @@
       case 'vitesse': surVitesse(m); break;
       case 'gps': surGps(m); break;
       case 'sim': surSim(m); break;
+      case 'reseau': surReseau(m); break;
       case 'sms': surSms(m); break;
       case 'carte': surCarte(m); break;
       case 'etat':
@@ -525,11 +577,16 @@
       // Barre du haut : rien de perime
       if (t - vu.hb > 3000) { texte($('uptime'), 'ESP —'); texte($('fw'), 'fw —'); }
       if (t - vu.sim > 3000) {
-        texte($('sim'), '4G —');
+        texte($('sim'), 'SIM —');
         texte($('gps'), 'GPS —');
         for (const id of ['sim', 'gps']) { classe($(id), 'ok', false); classe($(id), 'attention', false); }
       }
       if (t - vu.etat > 3000) { etatLiaison('Serveur injoignable', 'perdu'); texte($('lien'), 'UART —'); }
+      if (t - vu.reseau > 8000) {
+        texte($('internet'), 'Internet —');
+        classe($('internet'), 'ok', false);
+        classe($('internet'), 'attention', false);
+      }
     });
     isole('bandeaux', () => {
       if (finAlerte && t > finAlerte) { $('alerte').hidden = true; finAlerte = 0; }
