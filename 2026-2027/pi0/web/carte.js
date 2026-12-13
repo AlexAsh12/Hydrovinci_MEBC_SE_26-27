@@ -21,6 +21,9 @@ window.Carte = (function () {
   const POINTS_MAX = 4000;
   const RECENTS = 150;            // points de trace gardes dans la vue (~450 m a 3 m le point)
   const ZOOM_MIN = 12, ZOOM_MAX = 18;
+  // Zoom automatique le plus fort : 15 (~3 m par pixel a Paris, ~1,5 km a
+  // l'ecran). Plus serre, l'imprecision du GPS (5 a 10 m) se voit trop.
+  const ZOOM_AUTO_MAX = 15;
   const CACHE_MAX = 300;          // tuiles gardees en memoire
   const ECHELLES_M = [5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000];
 
@@ -40,7 +43,7 @@ window.Carte = (function () {
     let zones = [];                  // { x0, y0, x1, y1, zmin, zmax } en Mercator
     let points = [];                 // trace, [x, y] Mercator
     let bateau = null;               // { x, y, cap, fix }
-    let zoom = 16;                   // zoom affiche (entier)
+    let zoom = ZOOM_AUTO_MAX;        // zoom affiche (entier)
     const tuiles = new Map();        // "z/x/y" -> { etat: 'charge'|'ok'|'absente', image }
 
     function redimensionner() {
@@ -125,7 +128,7 @@ window.Carte = (function () {
         const zy = dy > 0 ? Math.log2((hauteur / 2) * marge / (dy * TUILE)) : ZOOM_MAX;
         ideal = Math.min(zx, zy);
       }
-      ideal = Math.max(ZOOM_MIN, Math.min(17, ideal));
+      ideal = Math.max(ZOOM_MIN, Math.min(ZOOM_AUTO_MAX, ideal));
       // Hysteresis : pas de va-et-vient entre deux zooms
       if (ideal < zoom - 0.05 || ideal >= zoom + 1.25) zoom = Math.floor(ideal);
       zoom = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, zoom));
@@ -188,23 +191,24 @@ window.Carte = (function () {
     }
 
     function dessinerEchelle(mParPixel) {
-      const cible = mParPixel * largeur / 4;
+      const cible = mParPixel * largeur / 7;
       let m = ECHELLES_M[0];
       for (const e of ECHELLES_M) if (e <= cible) m = e;
       const px = m / mParPixel;
-      const x = 10, y = hauteur - 10, taille = Math.max(11, Math.round(hauteur * 0.035));
-      ctx.fillStyle = 'rgba(10, 15, 21, 0.75)';
-      ctx.fillRect(x - 4, y - taille - 12, px + 8 + 50, taille + 16);
+      const x = 8, y = hauteur - 8, taille = Math.max(10, Math.round(hauteur * 0.024));
+      ctx.font = '600 ' + taille + 'px system-ui, sans-serif';
+      const texteEchelle = m >= 1000 ? m / 1000 + ' km' : m + ' m';
+      ctx.fillStyle = 'rgba(10, 15, 21, 0.7)';
+      ctx.fillRect(x - 3, y - taille - 6, px + 12 + ctx.measureText(texteEchelle).width, taille + 9);
       ctx.strokeStyle = '#e9f0f7';
-      ctx.lineWidth = 2;
+      ctx.lineWidth = 1.5;
       ctx.beginPath();
-      ctx.moveTo(x, y - 6); ctx.lineTo(x, y); ctx.lineTo(x + px, y); ctx.lineTo(x + px, y - 6);
+      ctx.moveTo(x, y - 4); ctx.lineTo(x, y); ctx.lineTo(x + px, y); ctx.lineTo(x + px, y - 4);
       ctx.stroke();
       ctx.fillStyle = '#e9f0f7';
-      ctx.font = '600 ' + taille + 'px system-ui, sans-serif';
       ctx.textAlign = 'left';
       ctx.textBaseline = 'alphabetic';
-      ctx.fillText(m >= 1000 ? m / 1000 + ' km' : m + ' m', x + px + 6, y);
+      ctx.fillText(texteEchelle, x + px + 5, y);
     }
 
     function dessinerNord() {
@@ -245,7 +249,7 @@ window.Carte = (function () {
 
     function dessinerBateau(versEcran) {
       const [x, y] = versEcran([bateau.x, bateau.y]);
-      const s = Math.max(9, Math.min(largeur, hauteur) * 0.04);
+      const s = Math.max(6, Math.min(largeur, hauteur) * 0.022);
       const couleur = bateau.fix ? '#0a84ff' : '#8193a8';
       ctx.save();
       ctx.translate(x, y);
@@ -273,7 +277,7 @@ window.Carte = (function () {
       }
       ctx.fillStyle = couleur;
       ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 2.5;
+      ctx.lineWidth = 1.5;
       ctx.fill();
       ctx.stroke();
       ctx.restore();

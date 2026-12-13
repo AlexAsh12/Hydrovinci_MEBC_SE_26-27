@@ -147,7 +147,7 @@ l'autre continue de s'afficher.
 | Fonction | Fonctionnement |
 |---|---|
 | Vitesse | Filtre de Kalman : vitesse GPS (1 Hz) + accélération avant de l'IMU (5 Hz). Le filtre apprend le biais de l'accéléromètre. GPS perdu : accéléromètre seul quelques secondes, puis « vitesse inconnue ». Pas d'IMU : vitesse GPS lissée |
-| Carte | Plan IGN stocké sur la Pi pour les zones de navigation (Monaco, Seine à Nanterre), sans Internet. Suit le bateau : flèche et ligne de cap, trace (un point tous les 3 m), nord en haut. Hors des zones : grille |
+| Carte | Plan IGN stocké sur la Pi pour les zones de navigation (Monaco, Seine à Nanterre) et d'essai (Paris 12e), sans Internet. Suit le bateau : flèche et ligne de cap, trace (un point tous les 3 m), nord en haut. Hors des zones : grille |
 | SMS reçus | Seuls les numéros de `SIM_NUMEROS` (`.env`) sont écoutés. Une commande reçoit une réponse, tout autre texte s'affiche 30 s en bandeau |
 | SMS envoyés | File d'attente : partent quand carte SIM et réseau sont là, abandonnés après 15 min |
 
