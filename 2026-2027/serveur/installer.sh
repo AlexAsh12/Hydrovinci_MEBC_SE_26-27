@@ -1,0 +1,169 @@
+#!/bin/bash
+# Mise en place de base du serveur sol (Raspberry Pi 4, Raspberry Pi OS Lite 64 bits) :
+#   - mises a jour, dont les correctifs de securite installes tout seuls
+#   - SSH par cle uniquement, pas de connexion root
+#   - pare-feu : SSH depuis le reseau local, tout depuis Tailscale, le reste bloque
+#   - Tailscale (meme reseau que le bateau)
+#   - Wi-Fi sans mise en veille, Bluetooth coupe, journaux limites
+#
+# Usage, depuis le depot :
+#   cd ~/Hydrovinci_MEBC_SE_26-27/2026-2027/serveur
+#   sudo ./installer.sh
+# Peut etre relance sans risque. A la premiere fois, ouvrir le lien de
+# connexion Tailscale affiche avec le compte Tailscale de l'equipe.
+set -euo pipefail
+
+if [ "$(id -u)" -ne 0 ]; then
+    echo "A lancer avec sudo : sudo ./installer.sh" >&2
+    exit 1
+fi
+
+UTILISATEUR=${SUDO_USER:-hydrovinci}
+NOM=$(hostname)
+REDEMARRAGE=0
+
+if [ ! -s "/home/$UTILISATEUR/.ssh/authorized_keys" ]; then
+    echo "Aucune cle SSH pour $UTILISATEUR : le SSH par mot de passe va etre coupe, ajouter une cle d'abord" >&2
+    exit 1
+fi
+
+echo "== Mises a jour"
+export DEBIAN_FRONTEND=noninteractive
+APT_OPTIONS=(-y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
+apt-get update
+apt-get full-upgrade "${APT_OPTIONS[@]}"
+apt-get install "${APT_OPTIONS[@]}" nftables unattended-upgrades curl
+
+echo "== Correctifs de securite installes chaque jour, sans redemarrage automatique"
+cat > /etc/apt/apt.conf.d/20auto-upgrades <<'EOF'
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+EOF
+cat > /etc/apt/apt.conf.d/52hydrovinci-unattended-upgrades <<'EOF'
+Unattended-Upgrade::Origins-Pattern {
+        "origin=Tailscale";
+};
+Unattended-Upgrade::Automatic-Reboot "false";
+EOF
+
+echo "== SSH : cle uniquement"
+cat > /etc/ssh/sshd_config.d/10-hydrovinci.conf <<EOF
+# Lu avant 50-cloud-init.conf : la premiere valeur trouvee l'emporte
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+AuthenticationMethods publickey
+PermitRootLogin no
+AllowUsers $UTILISATEUR
+X11Forwarding no
+MaxAuthTries 3
+LoginGraceTime 20
+ClientAliveInterval 60
+ClientAliveCountMax 3
+EOF
+sshd -t
+systemctl reload ssh
+
+echo "== Paquet Tailscale (depot officiel)"
+. /etc/os-release
+DEPOT="https://pkgs.tailscale.com/stable/$ID/$VERSION_CODENAME"
+if ! curl -fsI "$DEPOT.tailscale-keyring.list" >/dev/null; then
+    DEPOT="https://pkgs.tailscale.com/stable/debian/$VERSION_CODENAME"
+fi
+mkdir -p /usr/share/keyrings
+curl -fsSL "$DEPOT.noarmor.gpg" -o /usr/share/keyrings/tailscale-archive-keyring.gpg
+curl -fsSL "$DEPOT.tailscale-keyring.list" -o /etc/apt/sources.list.d/tailscale.list
+apt-get update
+apt-get install "${APT_OPTIONS[@]}" tailscale
+# Pas d'envoi des journaux internes de Tailscale vers ses serveurs
+if grep -q '^FLAGS=' /etc/default/tailscaled 2>/dev/null; then
+    sed -i 's/^FLAGS=.*/FLAGS="--no-logs-no-support"/' /etc/default/tailscaled
+else
+    echo 'FLAGS="--no-logs-no-support"' >> /etc/default/tailscaled
+fi
+systemctl enable tailscaled
+if ! grep -q -- '--no-logs-no-support' "/proc/$(systemctl show -p MainPID --value tailscaled)/cmdline" 2>/dev/null; then
+    systemctl restart tailscaled
+fi
+
+echo "== Pare-feu"
+# Table a part, sans "flush ruleset" : les regles de Tailscale restent en place
+cat > /etc/nftables.conf <<'EOF'
+#!/usr/sbin/nft -f
+table inet hydrovinci
+delete table inet hydrovinci
+
+table inet hydrovinci {
+    set reseaux_locaux_v4 {
+        type ipv4_addr; flags interval
+        elements = { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 }
+    }
+    set reseaux_locaux_v6 {
+        type ipv6_addr; flags interval
+        elements = { fc00::/7, fe80::/10 }
+    }
+
+    chain entree {
+        type filter hook input priority filter; policy drop;
+        ct state established,related accept
+        ct state invalid drop
+        iif lo accept
+        meta l4proto { icmp, ipv6-icmp } accept
+        iifname "tailscale0" accept
+        udp dport 41641 accept comment "Tailscale, liaison directe"
+        udp dport { 68, 546 } accept comment "DHCP"
+        ip saddr @reseaux_locaux_v4 udp dport 5353 accept comment "mDNS (rpi-serveur.local)"
+        ip6 saddr @reseaux_locaux_v6 udp dport 5353 accept comment "mDNS (rpi-serveur.local)"
+        ip saddr @reseaux_locaux_v4 tcp dport 22 accept
+        ip6 saddr @reseaux_locaux_v6 tcp dport 22 accept
+        tcp dport 22 reject with tcp reset
+    }
+
+    chain transfert {
+        type filter hook forward priority filter; policy drop;
+    }
+}
+EOF
+nft -c -f /etc/nftables.conf
+nft -f /etc/nftables.conf
+systemctl enable nftables
+
+echo "== Wi-Fi sans mise en veille (pris en compte au redemarrage)"
+cat > /etc/NetworkManager/conf.d/10-wifi-sans-veille.conf <<'EOF'
+[connection]
+wifi.powersave = 2
+EOF
+
+echo "== Bluetooth coupe"
+systemctl disable --now bluetooth.service 2>/dev/null || true
+systemctl disable --now hciuart.service 2>/dev/null || true
+if ! grep -q '^dtoverlay=disable-bt' /boot/firmware/config.txt; then
+    printf '\n[all]\ndtoverlay=disable-bt\n' >> /boot/firmware/config.txt
+    REDEMARRAGE=1
+fi
+
+echo "== Journaux limites a 200 Mo"
+mkdir -p /etc/systemd/journald.conf.d
+cat > /etc/systemd/journald.conf.d/10-hydrovinci.conf <<'EOF'
+[Journal]
+SystemMaxUse=200M
+EOF
+systemctl restart systemd-journald
+
+echo "== Connexion au reseau Tailscale de l'equipe"
+# --accept-dns=false : NetworkManager garde la main sur les DNS
+if tailscale status --json 2>/dev/null | grep -q '"BackendState": *"Running"'; then
+    tailscale set --hostname="$NOM" --accept-dns=false
+else
+    tailscale up --hostname="$NOM" --accept-dns=false --timeout=90s \
+        || echo "(pas encore connecte : ouvrir le lien ci-dessus, la Pi rejoindra le reseau des que ce sera fait)"
+fi
+
+[ -f /var/run/reboot-required ] && REDEMARRAGE=1
+
+echo
+echo "Termine."
+echo "  SSH reseau local : ssh $UTILISATEUR@$NOM"
+echo "  SSH Tailscale    : ssh $UTILISATEUR@$(tailscale ip -4 2>/dev/null || echo '<adresse Tailscale>')"
+if [ "$REDEMARRAGE" -eq 1 ]; then
+    echo "Redemarrage necessaire pour finir : sudo reboot"
+fi
