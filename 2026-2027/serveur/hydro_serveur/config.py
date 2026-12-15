@@ -1,4 +1,4 @@
-﻿"""Lecture de serveur.conf."""
+"""Lecture de serveur.conf."""
 import configparser
 from dataclasses import dataclass
 from pathlib import Path

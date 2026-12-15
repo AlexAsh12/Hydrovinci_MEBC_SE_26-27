@@ -1,3 +1,4 @@
+from contextlib import closing
 from datetime import datetime, timezone
 
 import pytest
@@ -35,42 +36,42 @@ def gps(c, de_min, a_min, vit=2.0):
 
 
 def test_mettre_a_jour_cree_puis_reprend(tmp_path):
-    c = ouvrir(tmp_path / "c.db")
-    gps(c, 0, 10); mettre_a_jour(c, 0, 10 * MIN, "Europe/Paris")
-    [s] = lister(c)
-    assert s["distance_m"] > 0 and s["vmax_ms"] == 2.0
-    gps(c, 11, 20); mettre_a_jour(c, 11 * MIN, 20 * MIN, "Europe/Paris")
-    [s2] = lister(c)
-    assert s2["id"] == s["id"] and s2["nom"] == s["nom"] and s2["fin_ms"] == 20 * MIN
+    with closing(ouvrir(tmp_path / "c.db")) as c:
+        gps(c, 0, 10); mettre_a_jour(c, 0, 10 * MIN, "Europe/Paris")
+        [s] = lister(c)
+        assert s["distance_m"] > 0 and s["vmax_ms"] == 2.0
+        gps(c, 11, 20); mettre_a_jour(c, 11 * MIN, 20 * MIN, "Europe/Paris")
+        [s2] = lister(c)
+        assert s2["id"] == s["id"] and s2["nom"] == s["nom"] and s2["fin_ms"] == 20 * MIN
 
 
 def test_sortie_manuelle_protegee(tmp_path):
-    c = ouvrir(tmp_path / "c.db")
-    gps(c, 0, 10); mettre_a_jour(c, 0, 10 * MIN, "Europe/Paris")
-    [s] = lister(c); publier(c, s["id"], True)
-    gps(c, 11, 20); mettre_a_jour(c, 11 * MIN, 20 * MIN, "Europe/Paris")
-    assert [(x["id"], x["fin_ms"], x["manuelle"], x["publiee"]) for x in lister(c)] == [(s["id"], 10 * MIN, 1, 1)]
+    with closing(ouvrir(tmp_path / "c.db")) as c:
+        gps(c, 0, 10); mettre_a_jour(c, 0, 10 * MIN, "Europe/Paris")
+        [s] = lister(c); publier(c, s["id"], True)
+        gps(c, 11, 20); mettre_a_jour(c, 11 * MIN, 20 * MIN, "Europe/Paris")
+        assert [(x["id"], x["fin_ms"], x["manuelle"], x["publiee"]) for x in lister(c)] == [(s["id"], 10 * MIN, 1, 1)]
 
 
 def test_creer_direct(tmp_path):
-    c = ouvrir(tmp_path / "c.db")
-    assert creer_direct(c, 0, 10 * MIN, "Europe/Paris") is None
-    gps(c, 0, 1)
-    i = creer_direct(c, 0, 10 * MIN, "Europe/Paris")
-    [s] = lister(c)
-    assert s["id"] == i and s["publiee"] == 1 and s["nom"].startswith("Direct du ")
+    with closing(ouvrir(tmp_path / "c.db")) as c:
+        assert creer_direct(c, 0, 10 * MIN, "Europe/Paris") is None
+        gps(c, 0, 1)
+        i = creer_direct(c, 0, 10 * MIN, "Europe/Paris")
+        [s] = lister(c)
+        assert s["id"] == i and s["publiee"] == 1 and s["nom"].startswith("Direct du ")
 
 
 def test_modifier_refuse_fin_avant_debut(tmp_path):
-    c = ouvrir(tmp_path / "c.db")
-    gps(c, 0, 10); mettre_a_jour(c, 0, 10 * MIN, "Europe/Paris")
-    [s] = lister(c)
-    with pytest.raises(ErreurSortie):
-        modifier(c, s["id"], fin_ms=0)
-    with pytest.raises(ErreurSortie):
-        modifier(c, 999, nom="x")
-    assert lister(c) == [s]
-    modifier(c, s["id"], nom="Essais", fin_ms=5 * MIN)
-    [m] = lister(c)
-    assert (m["nom"], m["fin_ms"], m["manuelle"]) == ("Essais", 5 * MIN, 1)
-    assert 0 < m["distance_m"] < s["distance_m"]
+    with closing(ouvrir(tmp_path / "c.db")) as c:
+        gps(c, 0, 10); mettre_a_jour(c, 0, 10 * MIN, "Europe/Paris")
+        [s] = lister(c)
+        with pytest.raises(ErreurSortie):
+            modifier(c, s["id"], fin_ms=0)
+        with pytest.raises(ErreurSortie):
+            modifier(c, 999, nom="x")
+        assert lister(c) == [s]
+        modifier(c, s["id"], nom="Essais", fin_ms=5 * MIN)
+        [m] = lister(c)
+        assert (m["nom"], m["fin_ms"], m["manuelle"]) == ("Essais", 5 * MIN, 1)
+        assert 0 < m["distance_m"] < s["distance_m"]

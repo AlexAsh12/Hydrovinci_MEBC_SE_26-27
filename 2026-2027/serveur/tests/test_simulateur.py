@@ -1,6 +1,11 @@
 """Tests du bateau simule : vrai client httpx contre le serveur sur 127.0.0.1."""
+import _thread
 import asyncio
 import json
+import os
+import signal
+import sys
+import threading
 import time
 import warnings
 
@@ -242,17 +247,20 @@ def test_arreter_propre():
     executer(scenario)
 
 
+def _ctrl_c() -> None:
+    """Ctrl+C depuis un autre thread. Sous Linux il faut un vrai signal : interrupt_main
+    n'ecrit pas dans le descripteur de reveil d'asyncio, la boucle ne se reveillerait jamais."""
+    if sys.platform == "win32":
+        _thread.interrupt_main()
+    else:
+        os.kill(os.getpid(), signal.SIGINT)
+
+
 def test_main_fichier(tmp_path, capsys):
     from outils import boite_synthetique, ecrire_boite
     chemin = ecrire_boite(tmp_path, "b.jsonl", boite_synthetique(n=2))
-
-    async def lancer():
-        loop = asyncio.get_running_loop()
-        loop.call_later(0.3, lambda: (_ for _ in ()).throw(KeyboardInterrupt))
     # main tourne jusqu'a Ctrl+C : on l'interrompt par un timer dans son propre thread
-    import threading
-    import _thread
-    timer = threading.Timer(0.5, _thread.interrupt_main)
+    timer = threading.Timer(0.5, _ctrl_c)
     timer.start()
     main(["--fichier", str(chemin), "--port", "0"])
     timer.cancel()

@@ -1,5 +1,5 @@
 import json
-import sqlite3
+from contextlib import closing
 
 from hydro_serveur.base import inserer, ouvrir
 from hydro_serveur.public import FiltrePublic, inserer_public, ouvrir_public, rafraichir
@@ -140,61 +140,57 @@ def _minutes(p):
 
 
 def test_rafraichir(tmp_path):
-    c = _complet(tmp_path)
-    p = ouvrir_public(tmp_path / "p.db")
-    sid = creer_direct(c, 5 * MIN, 10 * MIN, "Europe/Paris")
-    rafraichir(c, p, 0, 20 * MIN, frozenset(), "Batterie", None)
-    assert _minutes(p) == [5, 6, 7, 8, 9, 10]
-    assert p.execute("SELECT COUNT(*) FROM sorties").fetchone()[0] == 1
-    publier(c, sid, False)
-    rafraichir(c, p, 0, 20 * MIN, frozenset(), "Batterie", None)
-    assert _minutes(p) == []
-    assert p.execute("SELECT COUNT(*) FROM sorties").fetchone()[0] == 0
+    with closing(_complet(tmp_path)) as c, closing(ouvrir_public(tmp_path / "p.db")) as p:
+        sid = creer_direct(c, 5 * MIN, 10 * MIN, "Europe/Paris")
+        rafraichir(c, p, 0, 20 * MIN, frozenset(), "Batterie", None)
+        assert _minutes(p) == [5, 6, 7, 8, 9, 10]
+        assert p.execute("SELECT COUNT(*) FROM sorties").fetchone()[0] == 1
+        publier(c, sid, False)
+        rafraichir(c, p, 0, 20 * MIN, frozenset(), "Batterie", None)
+        assert _minutes(p) == []
+        assert p.execute("SELECT COUNT(*) FROM sorties").fetchone()[0] == 0
 
 
 def test_rafraichir_direct(tmp_path):
-    c = _complet(tmp_path)
-    p = ouvrir_public(tmp_path / "p.db")
-    rafraichir(c, p, 0, 20 * MIN, frozenset(), "Batterie", 15 * MIN)
-    assert _minutes(p) == [15, 16, 17, 18, 19, 20]
-    rafraichir(c, p, 0, 20 * MIN, frozenset(), "Batterie", 25 * MIN)
-    assert _minutes(p) == []
+    with closing(_complet(tmp_path)) as c, closing(ouvrir_public(tmp_path / "p.db")) as p:
+        rafraichir(c, p, 0, 20 * MIN, frozenset(), "Batterie", 15 * MIN)
+        assert _minutes(p) == [15, 16, 17, 18, 19, 20]
+        rafraichir(c, p, 0, 20 * MIN, frozenset(), "Batterie", 25 * MIN)
+        assert _minutes(p) == []
 
 
 def test_rafraichir_zones_qui_se_chevauchent(tmp_path):
-    c = _complet(tmp_path)
-    p = ouvrir_public(tmp_path / "p.db")
-    creer_direct(c, 5 * MIN, 10 * MIN, "Europe/Paris")
-    rafraichir(c, p, 0, 20 * MIN, frozenset(), "Batterie", 8 * MIN)
-    assert _minutes(p) == [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+    with closing(_complet(tmp_path)) as c, closing(ouvrir_public(tmp_path / "p.db")) as p:
+        creer_direct(c, 5 * MIN, 10 * MIN, "Europe/Paris")
+        rafraichir(c, p, 0, 20 * MIN, frozenset(), "Batterie", 8 * MIN)
+        assert _minutes(p) == [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
 
 
 def test_inserer_public_ignore_liaison_et_direct(tmp_path):
-    p = ouvrir_public(tmp_path / "p.db")
-    n = inserer_public(p, [{"t": "liaison", "ts": 1, "connecte": True},
-                           {"t": "direct", "ts": 1, "allume": True},
-                           {"t": "vitesse", "ts": 1, "ms": 2.0}])
-    assert n == 1
+    with closing(ouvrir_public(tmp_path / "p.db")) as p:
+        n = inserer_public(p, [{"t": "liaison", "ts": 1, "connecte": True},
+                               {"t": "direct", "ts": 1, "allume": True},
+                               {"t": "vitesse", "ts": 1, "ms": 2.0}])
+        assert n == 1
 
 
 def test_aucune_energie_dans_public_db(tmp_path):
-    c = _complet(tmp_path)
-    with c:
-        inserer(c, [
-            {"t": "bms", "ts": 6 * MIN, "id": 1, "ok": 1, "tension": 5123987, "courant": 4567890121, "soc": 7771234,
-             "restant": 8881357, "cellules": [3311246, 3322468], "temps": [251]},
-            {"t": "power", "ts": 6 * MIN, "mv": 1234597, "ma": 6789012, "mw": 9990123}], "direct")
-    sid = creer_direct(c, 5 * MIN, 10 * MIN, "Europe/Paris")
-    assert [s["publiee"] for s in lister(c) if s["id"] == sid] == [1]
-    p = ouvrir_public(tmp_path / "p.db")
-    rafraichir(c, p, 0, 20 * MIN, frozenset(), "Batterie", None)
-    assert p.execute("SELECT COUNT(*) FROM batteries").fetchone()[0] == 1
-    interdits = ["5123987", "4567890121", "7771234", "8881357", "3311246", "3322468", "1234597", "6789012", "9990123"] + sorted(ENERGIE)
-    tables = [r[0] for r in p.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
-    for table in tables:
-        colonnes = [r[1] for r in p.execute(f"PRAGMA table_info({table})")]
-        assert not (set(colonnes) & ENERGIE) and table not in ("bms", "power")
-        for ligne in p.execute(f"SELECT * FROM {table}"):
-            texte = " ".join(str(v) for v in tuple(ligne))
-            for mot in interdits:
-                assert mot not in texte, (table, mot, texte)
+    with closing(_complet(tmp_path)) as c, closing(ouvrir_public(tmp_path / "p.db")) as p:
+        with c:
+            inserer(c, [
+                {"t": "bms", "ts": 6 * MIN, "id": 1, "ok": 1, "tension": 5123987, "courant": 4567890121, "soc": 7771234,
+                 "restant": 8881357, "cellules": [3311246, 3322468], "temps": [251]},
+                {"t": "power", "ts": 6 * MIN, "mv": 1234597, "ma": 6789012, "mw": 9990123}], "direct")
+        sid = creer_direct(c, 5 * MIN, 10 * MIN, "Europe/Paris")
+        assert [s["publiee"] for s in lister(c) if s["id"] == sid] == [1]
+        rafraichir(c, p, 0, 20 * MIN, frozenset(), "Batterie", None)
+        assert p.execute("SELECT COUNT(*) FROM batteries").fetchone()[0] == 1
+        interdits = ["5123987", "4567890121", "7771234", "8881357", "3311246", "3322468", "1234597", "6789012", "9990123"] + sorted(ENERGIE)
+        tables = [r[0] for r in p.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
+        for table in tables:
+            colonnes = [r[1] for r in p.execute(f"PRAGMA table_info({table})")]
+            assert not (set(colonnes) & ENERGIE) and table not in ("bms", "power")
+            for ligne in p.execute(f"SELECT * FROM {table}"):
+                texte = " ".join(str(v) for v in tuple(ligne))
+                for mot in interdits:
+                    assert mot not in texte, (table, mot, texte)

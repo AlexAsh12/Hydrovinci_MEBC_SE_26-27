@@ -1,7 +1,7 @@
 """Bateau simule : sert un fichier de boite noire comme flux SSE du bateau.
 
 Meme comportement que pi0/src/tableau_bord.c : GET /flux (flux SSE avec photo de l'etat
-courant), POST /message et POST /reseau (protegés par l'en-tete X-Hydrovinci).
+courant), POST /message et POST /reseau (proteges par l'en-tete X-Hydrovinci).
 
     python -m hydro_serveur.simulateur --fichier F [--vitesse 1] [--hote 127.0.0.1]
                                        [--port 8090] [--boucle] [--reseau wifi|4g]

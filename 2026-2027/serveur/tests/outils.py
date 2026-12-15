@@ -1,4 +1,4 @@
-﻿"""Outils de test : fichiers de boite noire synthetiques."""
+"""Outils de test : fichiers de boite noire synthetiques."""
 import gzip
 import json
 from pathlib import Path

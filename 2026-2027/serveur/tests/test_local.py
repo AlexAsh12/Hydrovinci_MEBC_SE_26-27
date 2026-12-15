@@ -105,9 +105,9 @@ def test_canal_utf8_sans_echappement():
         serveur, adr = await demarrer(canal)
         r, w = await connecter(adr)
         await attendre(lambda: canal.abonnes == 1)
-        canal.publier({"t": "msg", "texte": "ça va"})
+        canal.publier({"t": "msg", "texte": "\u00e7a va"})
         ligne = await asyncio.wait_for(r.readline(), 1)
-        assert ligne == '{"t":"msg","texte":"ça va"}\n'.encode("utf-8")
+        assert ligne == '{"t":"msg","texte":"\u00e7a va"}\n'.encode("utf-8")
         await fermer(serveur, w)
     lancer(scenario())
 
