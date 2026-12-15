@@ -67,11 +67,11 @@ def _journaliser(request: Request, action: str, detail: dict) -> None:
     journaliser(request.app.state.console_db, membre["nom"], _tailscale(request), action, detail)
 
 
-async def _commande(request: Request, requete: dict) -> JSONResponse:
+async def commande(request: Request, requete: dict, delai: float = DELAI_S) -> JSONResponse:
     """Envoie une commande au collecteur et relaie sa reponse."""
     try:
         reponse = await asyncio.wait_for(
-            envoyer(request.app.state.cfg.adresse_commandes, requete), DELAI_S)
+            envoyer(request.app.state.cfg.adresse_commandes, requete), delai)
     except (OSError, ValueError, asyncio.TimeoutError):
         return _erreur(503, "collecteur injoignable")
     if not isinstance(reponse, dict) or reponse.get("ok") is not True:
@@ -82,7 +82,7 @@ async def _commande(request: Request, requete: dict) -> JSONResponse:
 
 def _lecture(cmd: str):
     async def route(request: Request) -> JSONResponse:
-        return await _commande(request, {"cmd": cmd})
+        return await commande(request, {"cmd": cmd})
     return route
 
 
@@ -94,7 +94,7 @@ def _ecriture(cmd: str, action: str, champs):
         except CorpsInvalide as e:
             return _erreur(400, str(e))
         _journaliser(request, action, champs_valides)
-        return await _commande(request, {"cmd": cmd, **champs_valides})
+        return await commande(request, {"cmd": cmd, **champs_valides})
     return route
 
 
