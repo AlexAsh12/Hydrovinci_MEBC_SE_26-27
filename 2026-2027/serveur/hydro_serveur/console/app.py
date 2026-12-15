@@ -13,6 +13,7 @@ from starlette.routing import Route
 from ..collecteur import maintenant_ms
 from ..config import Config, ConfigConsole
 from . import base_console
+from .acces import Acces, exiger_session, verifier_origine
 
 PAGES = Path(__file__).parent / "pages"
 
@@ -40,13 +41,20 @@ def creer_app(cfg: Config, cfgc: ConfigConsole, *,
         finally:
             conn.close()
 
+    acces = Acces(cfgc, maintenant)
     routes = [
         Route("/api/ping", ping),
         Route("/", index),
+        *acces.routes,
     ]
+    # Les gardes s'appliquent a toutes les routes, y compris celles ajoutees ensuite
     app = Starlette(
         routes=routes,
-        middleware=[Middleware(TrustedHostMiddleware, allowed_hosts=sorted(cfgc.hotes))],
+        middleware=[
+            Middleware(TrustedHostMiddleware, allowed_hosts=sorted(cfgc.hotes)),
+            Middleware(verifier_origine, origine=cfgc.origine),
+            Middleware(exiger_session, maintenant=maintenant),
+        ],
         lifespan=lifespan,
     )
     app.state.cfg = cfg

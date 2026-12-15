@@ -1,0 +1,342 @@
+import re
+from pathlib import Path
+
+from starlette.routing import Route
+from starlette.testclient import TestClient
+
+from hydro_serveur.collecteur import maintenant_ms
+from hydro_serveur.config import charger_console
+from hydro_serveur.console import base_console, invitation
+from hydro_serveur.console.acces import (
+    DUREE_DEFI_MS, DUREE_INVITATION_MS, DUREE_SESSION_MS, INACTIVITE_MS, creer_invitation)
+from hydro_serveur.console.app import creer_app
+
+from outils_webauthn import Authentificateur
+
+EXEMPLE = Path(__file__).parent.parent / "serveur.conf.exemple"
+ORIGINE = "http://localhost:8081"
+TAILSCALE = {"Tailscale-User-Login": "a@exemple.org"}
+EXEMPTES = {"/api/ping", "/api/acces/inscription/debut", "/api/acces/inscription/fin",
+            "/api/acces/connexion/debut", "/api/acces/connexion/fin"}
+
+
+class Horloge:
+    def __init__(self):
+        self.t = maintenant_ms()
+
+    def __call__(self) -> int:
+        return self.t
+
+
+def _conf(tmp_path) -> Path:
+    texte = EXEMPLE.read_text(encoding="utf-8").split("\n[console]")[0].replace(
+        "/var/lib/hydro-serveur", tmp_path.as_posix())
+    p = tmp_path / "s.conf"
+    p.write_text(texte + f"\n[console]\norigine = {ORIGINE}\n", encoding="utf-8")
+    return p
+
+
+def _console(tmp_path):
+    horloge = Horloge()
+    cfg, cfgc = charger_console(_conf(tmp_path))
+    app = creer_app(cfg, cfgc, maintenant=horloge, demarrer_direct=False)
+    client = TestClient(app, base_url="http://localhost", headers={"Origin": ORIGINE})
+    return app, client, horloge, cfgc.dossier_console / "console.db"
+
+
+def _base(chemin):
+    """Connexion a part (le client de test sert l'application dans un autre fil)."""
+    return base_console.ouvrir(chemin)
+
+
+def _inviter(chemin, nom, quand) -> str:
+    conn = _base(chemin)
+    try:
+        return creer_invitation(conn, nom, quand)
+    finally:
+        conn.close()
+
+
+def _auth(jeton) -> dict:
+    return {"Authorization": f"Bearer {jeton}"}
+
+
+def _inscrire(c, code, cle, nom=None, entetes=None):
+    corps = {"code": code} if nom is None else {"code": code, "nom": nom}
+    r = c.post("/api/acces/inscription/debut", json=corps, headers=entetes)
+    if r.status_code != 200:
+        return r
+    d = r.json()
+    return c.post("/api/acces/inscription/fin", headers=entetes, json={
+        "defi_id": d["defi_id"], "reponse": cle.inscrire(d["options"], ORIGINE)})
+
+
+def _connecter(c, cle, compteur=None, entetes=None):
+    r = c.post("/api/acces/connexion/debut", headers=entetes)
+    assert r.status_code == 200
+    d = r.json()
+    return c.post("/api/acces/connexion/fin", headers=entetes, json={
+        "defi_id": d["defi_id"], "reponse": cle.connecter(d["options"], ORIGINE, compteur)})
+
+
+def _membres(c, jeton):
+    r = c.get("/api/membres", headers=_auth(jeton))
+    assert r.status_code == 200
+    return {m["nom"]: m for m in r.json()["membres"]}
+
+
+def test_inscription_puis_connexion(tmp_path):
+    app, client, horloge, chemin = _console(tmp_path)
+    with client as c:
+        code = _inviter(chemin, "Alice", horloge())
+        cle = Authentificateur()
+        r = c.post("/api/acces/inscription/debut", json={"code": code, "nom": "Autre"})
+        assert r.status_code == 200
+        options = r.json()["options"]
+        assert options["rp"]["id"] == "localhost"
+        assert options["authenticatorSelection"]["residentKey"] == "required"
+        assert options["authenticatorSelection"]["userVerification"] == "required"
+        assert [p["alg"] for p in options["pubKeyCredParams"]] == [-7, -257]
+        r = c.post("/api/acces/inscription/fin", headers=TAILSCALE, json={
+            "defi_id": r.json()["defi_id"], "reponse": cle.inscrire(options, ORIGINE)})
+        assert r.status_code == 200
+        jeton = r.json()["jeton"]
+        membres = _membres(c, jeton)
+        assert list(membres) == ["Alice"]          # le nom vient de l'invitation
+        assert membres["Alice"]["actif"] and membres["Alice"]["passkeys"] == 1
+
+        r = c.post("/api/acces/connexion/debut")
+        options = r.json()["options"]
+        assert "allowCredentials" not in options or options["allowCredentials"] == []
+        assert options["userVerification"] == "required"
+        r = _connecter(c, cle, entetes=TAILSCALE)
+        assert r.status_code == 200
+        jeton2 = r.json()["jeton"]
+        assert jeton2 != jeton
+        assert c.get("/api/membres", headers=_auth(jeton2)).status_code == 200
+
+        r = c.post("/api/acces/deconnexion", headers=_auth(jeton2) | TAILSCALE)
+        assert r.status_code == 200
+        assert c.get("/api/membres", headers=_auth(jeton2)).status_code == 401
+        assert c.get("/api/membres", headers=_auth(jeton)).status_code == 200
+
+    conn = _base(chemin)
+    try:
+        haches = [l[0] for l in conn.execute("SELECT jeton_hache FROM sessions")]
+        assert jeton not in haches and len(haches) == 1
+        actions = {(l["action"], l["membre"], l["tailscale"]) for l in base_console.journal(conn)}
+    finally:
+        conn.close()
+    assert {("inscription", "Alice", "a@exemple.org"), ("connexion", "Alice", "a@exemple.org"),
+            ("deconnexion", "Alice", "a@exemple.org")} <= actions
+
+
+def test_sans_session_rien(tmp_path):
+    app, client, horloge, chemin = _console(tmp_path)
+    with client as c:
+        verifiees = 0
+        for route in app.routes:
+            if not isinstance(route, Route) or not route.path.startswith("/api/"):
+                continue
+            if route.path in EXEMPTES:
+                continue
+            for methode in route.methods - {"HEAD"}:
+                for entetes in ({}, _auth("faux"), {"Authorization": "faux"}):
+                    r = c.request(methode, route.path, headers=entetes, json={})
+                    assert r.status_code == 401, (methode, route.path)
+                    assert r.json() == {"erreur": "session"}
+                    verifiees += 1
+        assert verifiees >= 4 * 3
+        # meme une route qui n'existe pas encore est gardee
+        assert c.get("/api/nimporte").status_code == 401
+        assert c.get("/api/ping").status_code == 200
+
+
+def test_invitation_usage_unique_et_perimee(tmp_path):
+    app, client, horloge, chemin = _console(tmp_path)
+    with client as c:
+        code = _inviter(chemin, "Alice", horloge())
+        assert _inscrire(c, code, Authentificateur()).status_code == 200
+        r = _inscrire(c, code, Authentificateur())
+        assert r.status_code == 403 and r.json() == {"erreur": "invitation"}
+
+        # deux debuts avec le meme code : seule la premiere fin passe
+        code = _inviter(chemin, "Bob", horloge())
+        d1 = c.post("/api/acces/inscription/debut", json={"code": code}).json()
+        d2 = c.post("/api/acces/inscription/debut", json={"code": code}).json()
+        r1 = c.post("/api/acces/inscription/fin", json={
+            "defi_id": d1["defi_id"], "reponse": Authentificateur().inscrire(d1["options"], ORIGINE)})
+        r2 = c.post("/api/acces/inscription/fin", json={
+            "defi_id": d2["defi_id"], "reponse": Authentificateur().inscrire(d2["options"], ORIGINE)})
+        assert r1.status_code == 200 and r2.status_code == 403
+
+        # le code se tape sans tirets ni majuscules
+        code = _inviter(chemin, "Carla", horloge())
+        assert _inscrire(c, code.replace("-", "").lower(), Authentificateur()).status_code == 200
+
+        code = _inviter(chemin, "Dan", horloge())
+        horloge.t += DUREE_INVITATION_MS
+        assert _inscrire(c, code, Authentificateur()).status_code == 403
+        assert _inscrire(c, "AAAAA-BBBBB-CCCCC", Authentificateur()).status_code == 403
+
+
+def test_origine_etrangere(tmp_path):
+    app, client, horloge, chemin = _console(tmp_path)
+    with client as c:
+        jeton = _inscrire(c, _inviter(chemin, "Alice", horloge()), Authentificateur()).json()["jeton"]
+        for etrangere in ({"Origin": "https://evil.example"}, {}):
+            if not etrangere:
+                del c.headers["Origin"]                # plus d'en-tete Origin du tout
+            entetes = _auth(jeton) | etrangere
+            r = c.post("/api/acces/deconnexion", headers=entetes)
+            assert r.status_code == 403
+            r = c.post("/api/membres/invitation", headers=entetes, json={"nom": "Eve"})
+            assert r.status_code == 403
+            r = c.post("/api/acces/connexion/debut", headers=entetes)
+            assert r.status_code == 403
+        # un GET n'est pas concerne, et la session n'a pas ete fermee
+        r = c.get("/api/membres", headers=_auth(jeton) | {"Origin": "https://evil.example"})
+        assert r.status_code == 200 and list(r.json()["membres"]) != []
+
+
+def test_session_expire(tmp_path):
+    app, client, horloge, chemin = _console(tmp_path)
+    with client as c:
+        cle = Authentificateur()
+        jeton = _inscrire(c, _inviter(chemin, "Alice", horloge()), cle).json()["jeton"]
+        horloge.t += INACTIVITE_MS - 1
+        assert c.get("/api/membres", headers=_auth(jeton)).status_code == 200
+        horloge.t += INACTIVITE_MS
+        r = c.get("/api/membres", headers=_auth(jeton))
+        assert r.status_code == 401 and r.json() == {"erreur": "session"}
+
+        jeton = _connecter(c, cle).json()["jeton"]
+        pas = 30 * 60_000
+        for _ in range(DUREE_SESSION_MS // pas - 1):
+            horloge.t += pas
+            assert c.get("/api/membres", headers=_auth(jeton)).status_code == 200
+        horloge.t += pas
+        assert c.get("/api/membres", headers=_auth(jeton)).status_code == 401
+
+
+def test_compteur_qui_recule(tmp_path):
+    app, client, horloge, chemin = _console(tmp_path)
+    with client as c:
+        cle = Authentificateur(compteur=1)
+        assert _inscrire(c, _inviter(chemin, "Alice", horloge()), cle).status_code == 200
+        assert _connecter(c, cle, compteur=5).status_code == 200
+        assert _connecter(c, cle, compteur=3).status_code == 403
+        assert _connecter(c, cle, compteur=5).status_code == 403
+        assert _connecter(c, cle, compteur=6).status_code == 200
+
+        # un authentificateur sans compteur envoie toujours 0 : accepte
+        sans = Authentificateur(compteur=0)
+        assert _inscrire(c, _inviter(chemin, "Bob", horloge()), sans).status_code == 200
+        assert _connecter(c, sans, compteur=0).status_code == 200
+        assert _connecter(c, sans, compteur=0).status_code == 200
+
+
+def test_membre_retire(tmp_path):
+    app, client, horloge, chemin = _console(tmp_path)
+    with client as c:
+        a = Authentificateur()
+        jeton_a = _inscrire(c, _inviter(chemin, "Alice", horloge()), a).json()["jeton"]
+        r = c.post("/api/membres/invitation", headers=_auth(jeton_a) | TAILSCALE,
+                   json={"nom": "Bob"})
+        assert r.status_code == 200
+        b = Authentificateur()
+        jeton_b = _inscrire(c, r.json()["code"], b).json()["jeton"]
+        jeton_b2 = _connecter(c, b).json()["jeton"]
+        membres = _membres(c, jeton_a)
+        assert set(membres) == {"Alice", "Bob"}
+
+        r = c.post("/api/membres/retirer", headers=_auth(jeton_a),
+                   json={"id": membres["Alice"]["id"]})
+        assert r.status_code == 400                      # pas soi-meme
+        r = c.post("/api/membres/retirer", headers=_auth(jeton_a) | TAILSCALE,
+                   json={"id": membres["Bob"]["id"]})
+        assert r.status_code == 200
+        for j in (jeton_b, jeton_b2):
+            assert c.get("/api/membres", headers=_auth(j)).status_code == 401
+        assert _connecter(c, b).status_code == 403
+        assert _membres(c, jeton_a)["Bob"]["actif"] is False
+        assert c.post("/api/membres/retirer", headers=_auth(jeton_a),
+                      json={"id": 9999}).status_code == 404
+
+    conn = _base(chemin)
+    try:
+        actions = {(l["action"], l["membre"], l["tailscale"]) for l in base_console.journal(conn)}
+    finally:
+        conn.close()
+    assert {("invitation", "Alice", "a@exemple.org"), ("retrait", "Alice", "a@exemple.org")} <= actions
+
+
+def test_reinvitation_ajoute_une_passkey(tmp_path):
+    app, client, horloge, chemin = _console(tmp_path)
+    with client as c:
+        a1, b = Authentificateur(), Authentificateur()
+        assert _inscrire(c, _inviter(chemin, "Alice", horloge()), a1).status_code == 200
+        jeton_b = _inscrire(c, _inviter(chemin, "Bob", horloge()), b).json()["jeton"]
+        id_alice = _membres(c, jeton_b)["Alice"]["id"]
+        assert c.post("/api/membres/retirer", headers=_auth(jeton_b),
+                      json={"id": id_alice}).status_code == 200
+
+        # telephone perdu : nouvelle invitation par la commande SSH, meme nom
+        a2 = Authentificateur()
+        assert _inscrire(c, _inviter(chemin, "Alice", horloge()), a2).status_code == 200
+        membres = _membres(c, jeton_b)
+        assert set(membres) == {"Alice", "Bob"}
+        assert membres["Alice"]["id"] == id_alice
+        assert membres["Alice"]["actif"] is True and membres["Alice"]["passkeys"] == 2
+        assert _connecter(c, a1).status_code == 200
+        assert _connecter(c, a2).status_code == 200
+
+
+def test_defi_unique(tmp_path):
+    app, client, horloge, chemin = _console(tmp_path)
+    with client as c:
+        cle = Authentificateur()
+        assert _inscrire(c, _inviter(chemin, "Alice", horloge()), cle).status_code == 200
+        d = c.post("/api/acces/connexion/debut").json()
+        corps = {"defi_id": d["defi_id"], "reponse": cle.connecter(d["options"], ORIGINE)}
+        assert c.post("/api/acces/connexion/fin", json=corps).status_code == 200
+        r = c.post("/api/acces/connexion/fin", json=corps)
+        assert r.status_code == 403 and r.json() == {"erreur": "defi"}
+
+        # un echec consomme aussi le defi
+        d = c.post("/api/acces/connexion/debut").json()
+        mauvais = {"defi_id": d["defi_id"],
+                   "reponse": cle.connecter(d["options"], "https://evil.example")}
+        assert c.post("/api/acces/connexion/fin", json=mauvais).status_code == 403
+        bon = {"defi_id": d["defi_id"], "reponse": cle.connecter(d["options"], ORIGINE)}
+        assert c.post("/api/acces/connexion/fin", json=bon).status_code == 403
+
+        # un defi perime est refuse
+        d = c.post("/api/acces/connexion/debut").json()
+        horloge.t += DUREE_DEFI_MS
+        corps = {"defi_id": d["defi_id"], "reponse": cle.connecter(d["options"], ORIGINE)}
+        assert c.post("/api/acces/connexion/fin", json=corps).status_code == 403
+
+        # une reponse illisible ne fait pas d'erreur 500
+        d = c.post("/api/acces/connexion/debut").json()
+        r = c.post("/api/acces/connexion/fin", json={"defi_id": d["defi_id"], "reponse": {}})
+        assert r.status_code == 403
+
+
+def test_commande_invitation(tmp_path, capsys):
+    conf = _conf(tmp_path)
+    assert invitation.main(["--config", str(conf), "--nom", "Alice"]) == 0
+    sortie = capsys.readouterr().out
+    assert ORIGINE in sortie
+    code = re.search(r"\b[0-9A-Z]{5}-[0-9A-Z]{5}-[0-9A-Z]{5}\b", sortie).group(0)
+    assert invitation.main(["--config", str(conf), "--nom", " "]) == 2
+
+    app, client, horloge, chemin = _console(tmp_path)
+    with client as c:
+        assert _inscrire(c, code, Authentificateur()).status_code == 200
+    conn = _base(chemin)
+    try:
+        assert code not in [l[0] for l in conn.execute("SELECT code_hache FROM invitations")]
+        assert "invitation" in {l["action"] for l in base_console.journal(conn)}
+    finally:
+        conn.close()
