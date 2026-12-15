@@ -32,8 +32,13 @@ _TABLES_TEMPS = ("gps", "vitesse", "imu", "batteries")
 
 
 def _nombre(v) -> bool:
-    """Vrai pour un nombre fini (ni bool, ni NaN, ni infini)."""
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+    """Vrai pour un nombre fini et exact : flottant fini ou entier de valeur absolue au plus
+    2**53 (ni bool, ni NaN, ni infini, ni entier demesure)."""
+    if isinstance(v, bool):
+        return False
+    if isinstance(v, int):
+        return abs(v) <= 2**53
+    return isinstance(v, float) and math.isfinite(v)
 
 
 class FiltrePublic:
@@ -92,6 +97,9 @@ class FiltrePublic:
         return [sortie]
 
     def _maj_bms(self, ev: dict, ts: int) -> None:
+        ident = ev.get("id")
+        if not isinstance(ident, int) or not _nombre(ident):
+            return   # l'id entre dans le nom public : un entier, rien d'autre
         if "ok" in ev and not ev["ok"]:
             return
         temps = ev.get("temps")
@@ -99,8 +107,8 @@ class FiltrePublic:
             return
         for i, dixiemes in enumerate(temps, start=1):
             if _nombre(dixiemes):
-                self._valeurs[("bms", ev.get("id"), i)] = (
-                    f"Batterie {ev.get('id')} - capteur {i}", round(dixiemes / 10, 1), ts)
+                self._valeurs[("bms", ident, i)] = (
+                    f"Batterie {ident} - capteur {i}", round(dixiemes / 10, 1), ts)
 
     def _maj_sondes(self, ev: dict, ts: int) -> None:
         sondes = ev.get("sondes")

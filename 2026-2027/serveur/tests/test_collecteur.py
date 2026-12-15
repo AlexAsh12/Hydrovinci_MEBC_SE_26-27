@@ -8,7 +8,7 @@ import time
 import pytest
 from outils import boite_synthetique, ecrire_boite
 
-from hydro_serveur import base, collecteur, commande, evenements, importation, sorties
+from hydro_serveur import base, collecteur, commande, evenements, importation, public, sorties
 from hydro_serveur.collecteur import Collecteur
 from hydro_serveur.commande import envoyer
 from hydro_serveur.config import Config
@@ -511,9 +511,11 @@ def test_dater_et_sorties(tmp_path):
 
 
 def test_evenement_abime_ne_perd_pas_le_lot(tmp_path, caplog, monkeypatch):   # R17, R23
-    # une valeur abimee est ecrite NULL (R23) ; un evenement que l'ecriture refuse malgre tout
-    # ("boum" ici) est journalise et abandonne sans faire perdre le reste du lot (R17)
+    # une valeur abimee est ecrite NULL (R23), un id de batterie inutilisable ne sort pas (I5) ;
+    # un evenement que l'ecriture ou le filtre refuse malgre tout ("boum" ici) est journalise et
+    # abandonne sans faire perdre le reste du lot (R17)
     vraie = base.inserer
+    vrai_filtre = public.FiltrePublic.filtrer
 
     def inserer(conn, evenements, *args, **options):
         evenements = list(evenements)
@@ -521,7 +523,13 @@ def test_evenement_abime_ne_perd_pas_le_lot(tmp_path, caplog, monkeypatch):   # 
             raise RuntimeError("ecriture refusee")
         return vraie(conn, evenements, *args, **options)
 
+    def filtrer(self, ev):
+        if ev.get("t") == "boum":
+            raise RuntimeError("filtre en erreur")
+        return vrai_filtre(self, ev)
+
     monkeypatch.setattr(base, "inserer", inserer)
+    monkeypatch.setattr(public.FiltrePublic, "filtrer", filtrer)
 
     async def scenario(banc):
         r = await banc.client("complet")
@@ -536,8 +544,10 @@ def test_evenement_abime_ne_perd_pas_le_lot(tmp_path, caplog, monkeypatch):   # 
         await banc.sim.emettre(GPS)
         await lire_jusqua(r, lambda ev: ev["t"] == "gps")
         lus = await lire_jusqua(rp, lambda ev: ev["t"] == "gps")
-        # le filtre public garde l'imu abime sans sa valeur inutilisable
+        # le filtre public garde l'imu abime sans sa valeur inutilisable ; la batterie sans id
+        # utilisable ne sort pas
         assert [ev.get("roulis") for ev in lus if ev["t"] == "imu"] == [1, None, 3]
+        assert [ev["t"] for ev in lus if ev["t"] not in ("imu", "direct")] == ["gps"]
         await banc.col.vider()
         assert banc.complet("SELECT roulis FROM imu ORDER BY rowid") == [(1,), (None,), (3,)]
         assert banc.complet("SELECT COUNT(*) FROM gps") == [(1,)]
@@ -548,7 +558,7 @@ def test_evenement_abime_ne_perd_pas_le_lot(tmp_path, caplog, monkeypatch):   # 
         assert (await banc.cmd("etat"))["ok"] is True
     executer(tmp_path, scenario)
     assert "complet.db : evenement refuse" in caplog.text
-    assert "filtre public : evenement 'bms' ignore" in caplog.text
+    assert "filtre public : evenement 'boum' ignore" in caplog.text
 
 
 def test_spectateur_reveille(tmp_path):

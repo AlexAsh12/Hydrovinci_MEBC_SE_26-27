@@ -127,6 +127,29 @@ def test_bms_invalide_ignore():
     assert f.filtrer({"t": "bms", "ts": 1, "id": 1, "ok": 0, "temps": [251]}) == []
 
 
+def test_id_de_batterie_entier_seulement():
+    # l'id entre dans le nom public : un texte y ferait sortir n'importe quoi
+    f = FiltrePublic(frozenset(), "Batterie")
+    for ident in ("soc 80% 52.1V", {"x": 1}, [1], True, 1.0, None, 2**53 + 1):
+        assert f.filtrer({"t": "bms", "ts": 1, "id": ident, "temps": [250]}) == [], ident
+    assert f.filtrer({"t": "bms", "ts": 1, "temps": [250]}) == []
+    [b] = f.filtrer({"t": "bms", "ts": 2, "id": 2, "temps": [250]})
+    assert b["liste"] == [{"nom": "Batterie 2 - capteur 1", "c": 25.0}]
+
+
+def test_entiers_demesures_ne_sortent_pas():
+    f = FiltrePublic(frozenset({"28AA"}), "Batterie")
+    enorme = 10**400
+    assert f.filtrer({"t": "gps", "ts": 1, "fix": 1, "lat": enorme, "lon": 2.0}) == []
+    assert f.filtrer({"t": "gps", "ts": 1, "fix": 1, "lat": 1.0, "lon": 2.0, "vit": enorme,
+                      "cap": 2**53 + 1}) == [{"t": "gps", "ts": 1, "lat": 1.0, "lon": 2.0}]
+    assert f.filtrer({"t": "imu", "ts": 1, "roulis": enorme, "tangage": 2**53, "cap": -2**53}) == [
+        {"t": "imu", "ts": 1, "tangage": 2**53, "cap": -2**53}]
+    assert f.filtrer({"t": "vitesse", "ts": 1, "ms": enorme}) == []
+    assert f.filtrer({"t": "bms", "ts": 1, "id": 1, "temps": [enorme]}) == []
+    assert f.filtrer({"t": "temp", "ts": 1, "sondes": [{"rom": "28AA", "c": enorme}]}) == []
+
+
 def _complet(tmp_path):
     c = ouvrir(tmp_path / "c.db")
     with c:
@@ -194,3 +217,16 @@ def test_aucune_energie_dans_public_db(tmp_path):
                 texte = " ".join(str(v) for v in tuple(ligne))
                 for mot in interdits:
                     assert mot not in texte, (table, mot, texte)
+
+
+def test_rafraichir_entier_demesure_dans_complet(tmp_path):
+    # une liste de complet.db garde un entier de n'importe quelle taille
+    with closing(_complet(tmp_path)) as c, closing(ouvrir_public(tmp_path / "p.db")) as p:
+        with c:
+            inserer(c, [{"t": "bms", "ts": 6 * MIN, "id": 1, "ok": 1, "temps": [10**400, 251]}],
+                    "direct")
+        creer_direct(c, 5 * MIN, 10 * MIN, "Europe/Paris")
+        rafraichir(c, p, 0, 20 * MIN, frozenset(), "Batterie", None)
+        assert [json.loads(r[0]) for r in p.execute("SELECT liste FROM batteries")] == [
+            [{"nom": "Batterie 1 - capteur 2", "c": 25.1}]]
+        assert _minutes(p) == [5, 6, 7, 8, 9, 10]
