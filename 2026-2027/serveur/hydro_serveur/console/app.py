@@ -14,7 +14,7 @@ from starlette.routing import Route
 
 from ..collecteur import maintenant_ms
 from ..config import Config, ConfigConsole
-from . import actions, base_console, historique, imports
+from . import actions, base_console, historique, imports, sante
 from .acces import Acces, exiger_session, verifier_origine
 from .direct import Direct, route_direct
 
@@ -61,6 +61,7 @@ def creer_app(cfg: Config, cfgc: ConfigConsole, *,
         *actions.routes,
         *historique.routes,
         *imports.routes,
+        *sante.routes,
         *acces.routes,
     ]
     # Les gardes s'appliquent a toutes les routes, y compris celles ajoutees ensuite
