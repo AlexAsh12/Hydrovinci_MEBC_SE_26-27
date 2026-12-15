@@ -1,4 +1,5 @@
 """Application Starlette de la console d'equipe."""
+import asyncio
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Callable
@@ -14,6 +15,7 @@ from ..collecteur import maintenant_ms
 from ..config import Config, ConfigConsole
 from . import base_console
 from .acces import Acces, exiger_session, verifier_origine
+from .direct import Direct, route_direct
 
 PAGES = Path(__file__).parent / "pages"
 
@@ -36,14 +38,21 @@ def creer_app(cfg: Config, cfgc: ConfigConsole, *,
     async def lifespan(app: Starlette):
         conn = base_console.ouvrir(cfgc.dossier_console / "console.db")
         app.state.console_db = conn
+        direct = Direct(cfg.adresse_complet, cfg.adresse_commandes)
+        app.state.direct = direct
+        tache = asyncio.create_task(direct.tourner()) if demarrer_direct else None
         try:
             yield
         finally:
+            if tache is not None:
+                tache.cancel()
+                await asyncio.gather(tache, return_exceptions=True)
             conn.close()
 
     acces = Acces(cfgc, maintenant)
     routes = [
         Route("/api/ping", ping),
+        Route("/api/direct", route_direct),
         Route("/", index),
         *acces.routes,
     ]

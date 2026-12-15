@@ -1,0 +1,306 @@
+import asyncio
+import dataclasses
+import json
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+import httpx
+import uvicorn
+from starlette.testclient import TestClient
+
+from hydro_serveur.collecteur import maintenant_ms
+from hydro_serveur.config import charger_console
+from hydro_serveur.console import acces, base_console, direct as mod_direct
+from hydro_serveur.console.app import creer_app
+from hydro_serveur.console.direct import Direct
+from hydro_serveur.local import Canal, Commandes, adresse_reelle, ouvrir_serveur
+
+EXEMPLE = Path(__file__).parent.parent / "serveur.conf.exemple"
+ORIGINE = "http://localhost:8081"
+LOCAL = "tcp:127.0.0.1:0"
+
+
+def lancer(coro, delai=10.0):
+    async def borne():
+        return await asyncio.wait_for(coro, delai)
+    return asyncio.run(borne())
+
+
+async def attendre(condition, delai=3.0):
+    fin = asyncio.get_running_loop().time() + delai
+    while not condition():
+        assert asyncio.get_running_loop().time() < fin, "condition jamais vraie"
+        await asyncio.sleep(0.01)
+
+
+class FauxCollecteur:
+    """Un vrai Canal (flux complet) et de vraies Commandes sur des ports locaux."""
+
+    def __init__(self):
+        self.canal = Canal()
+        self.spectateurs: list[dict] = []
+        self.ecrivains = []
+        self._srv_canal = None
+        self.adresse_complet = LOCAL
+
+    async def _client(self, reader, writer):
+        self.ecrivains.append(writer)
+        await self.canal.servir(reader, writer)
+
+    async def _spectateur(self, req):
+        self.spectateurs.append(req)
+        return {}
+
+    async def ouvrir_canal(self):
+        self._srv_canal = await ouvrir_serveur(self.adresse_complet, self._client)
+        self.adresse_complet = adresse_reelle(self._srv_canal, self.adresse_complet)
+
+    def couper_canal(self):
+        """Ferme l'ecoute et coupe les clients : comme un collecteur qui s'arrete."""
+        self._srv_canal.close()
+        for w in self.ecrivains:
+            w.transport.abort()
+        self.ecrivains.clear()
+
+    async def __aenter__(self):
+        await self.ouvrir_canal()
+        self._srv_cmd = await ouvrir_serveur(
+            LOCAL, Commandes({"spectateur": self._spectateur}).servir)
+        self.adresse_commandes = adresse_reelle(self._srv_cmd, LOCAL)
+        return self
+
+    async def __aexit__(self, *_):
+        self.couper_canal()
+        await self._srv_canal.wait_closed()
+        self._srv_cmd.close()
+        await self._srv_cmd.wait_closed()
+
+
+@asynccontextmanager
+async def direct_en_marche(faux, **kw):
+    direct = Direct(faux.adresse_complet, faux.adresse_commandes, **kw)
+    tache = asyncio.create_task(direct.tourner())
+    try:
+        yield direct
+    finally:
+        tache.cancel()
+        await asyncio.gather(tache, return_exceptions=True)
+
+
+async def lire(file, delai=3.0) -> dict | None:
+    """Prochain evenement d'une file d'abonne (None = flux termine)."""
+    ligne = await asyncio.wait_for(file.get(), delai)
+    if ligne is None:
+        return None
+    assert ligne.startswith(b"data: ") and ligne.endswith(b"\n\n")
+    return json.loads(ligne[6:])
+
+
+def test_photo_puis_direct(tmp_path):
+    """Via HTTP : photo (dernier evenement par cle) puis direct, en text/event-stream."""
+    async def scenario():
+        async with FauxCollecteur() as faux:
+            faux.canal.publier({"t": "imu", "v": 1})
+            faux.canal.publier({"t": "gps", "v": 2})
+            async with serveur_http(tmp_path, faux) as (app, url, jeton):
+                await attendre(lambda: app.state.direct.collecteur)
+                async with httpx.AsyncClient(timeout=3) as c:
+                    async with c.stream("GET", url + "/api/direct", headers=_entetes(jeton)) as r:
+                        assert r.status_code == 200
+                        assert r.headers["content-type"].startswith("text/event-stream")
+                        assert r.headers["cache-control"] == "no-store"
+                        assert r.headers["x-accel-buffering"] == "no"
+                        lignes = r.aiter_lines()
+                        assert await _evenement(lignes) == {"t": "imu", "v": 1}
+                        assert await _evenement(lignes) == {"t": "gps", "v": 2}
+                        await attendre(lambda: faux.canal.abonnes == 1)
+                        faux.canal.publier({"t": "imu", "v": 3})
+                        assert await _evenement(lignes) == {"t": "imu", "v": 3}
+    lancer(scenario())
+
+
+def test_battement_et_deconnexion(tmp_path, monkeypatch):
+    monkeypatch.setattr(mod_direct, "BATTEMENT_S", 0.1)
+
+    async def scenario():
+        async with FauxCollecteur() as faux:
+            async with serveur_http(tmp_path, faux) as (app, url, jeton):
+                async with httpx.AsyncClient(timeout=3) as c:
+                    async with c.stream("GET", url + "/api/direct", headers=_entetes(jeton)) as r:
+                        await attendre(lambda: app.state.direct.abonnes == 1)
+                        lignes = r.aiter_lines()
+                        while True:
+                            ligne = await asyncio.wait_for(anext(lignes), 3)
+                            if ligne == ": battement":
+                                break
+                # le navigateur est parti : l'abonnement est libere
+                await attendre(lambda: app.state.direct.abonnes == 0)
+    lancer(scenario())
+
+
+def test_spectateur_tant_qu_abonne(monkeypatch):
+    monkeypatch.setattr(mod_direct, "PERIODE_SPECTATEUR_S", 0.05)
+
+    async def scenario():
+        async with FauxCollecteur() as faux:
+            async with direct_en_marche(faux) as direct:
+                await asyncio.sleep(0.3)
+                assert faux.spectateurs == []  # personne ne suit le direct
+                file = direct.abonner()
+                await attendre(lambda: len(faux.spectateurs) >= 2)
+                assert faux.spectateurs[0] == {"cmd": "spectateur", "id": "console"}
+                direct.desabonner(file)
+                await asyncio.sleep(0.2)  # une commande deja partie peut arriver
+                n = len(faux.spectateurs)
+                await asyncio.sleep(0.4)
+                assert len(faux.spectateurs) == n
+    lancer(scenario())
+
+
+def test_spectateur_collecteur_arrete_sans_erreur(monkeypatch, caplog):
+    monkeypatch.setattr(mod_direct, "PERIODE_SPECTATEUR_S", 0.05)
+
+    async def scenario():
+        direct = Direct("tcp:127.0.0.1:1", "tcp:127.0.0.1:1")
+        tache = asyncio.create_task(direct.tourner())
+        file = direct.abonner()
+        assert await lire(file) == {"t": "console", "collecteur": False}
+        await asyncio.sleep(0.3)  # plusieurs tours de commande ratee
+        assert not tache.done()
+        tache.cancel()
+        await asyncio.gather(tache, return_exceptions=True)
+    lancer(scenario())
+    assert caplog.records == []
+
+
+def test_reprise_apres_collecteur(monkeypatch):
+    monkeypatch.setattr(mod_direct, "ATTENTE_MIN_S", 0.05)
+
+    async def scenario():
+        async with FauxCollecteur() as faux:
+            faux.canal.publier({"t": "imu", "v": 1})
+            async with direct_en_marche(faux) as direct:
+                await attendre(lambda: direct.collecteur)
+                file = direct.abonner()
+                assert await lire(file) == {"t": "imu", "v": 1}
+                faux.couper_canal()
+                assert await lire(file) == {"t": "console", "collecteur": False}
+                assert direct.photo == {"imu": {"t": "imu", "v": 1}}  # gardee jusqu'au retour
+                faux.canal.oublier()  # un collecteur redemarre sans memoire
+                await faux.ouvrir_canal()
+                faux.canal.publier({"t": "gps", "v": 2})
+                assert await lire(file) == {"t": "console", "collecteur": True}
+                assert await lire(file) == {"t": "gps", "v": 2}
+                faux.canal.publier({"t": "gps", "v": 3})
+                assert await lire(file) == {"t": "gps", "v": 3}
+                assert direct.photo == {"gps": {"t": "gps", "v": 3}}  # photo reprise du collecteur
+    lancer(scenario())
+
+
+def test_nouvel_abonne_voit_le_canal_coupe():
+    async def scenario():
+        direct = Direct("tcp:127.0.0.1:1", "tcp:127.0.0.1:1")
+        file = direct.abonner()
+        assert await lire(file) == {"t": "console", "collecteur": False}
+    lancer(scenario())
+
+
+def test_lent_coupe():
+    async def scenario():
+        async with FauxCollecteur() as faux:
+            async with direct_en_marche(faux, taille_file=5) as direct:
+                await attendre(lambda: direct.collecteur)
+                lent = direct.abonner()   # ne lit jamais
+                rapide = direct.abonner()
+                recus = []
+
+                async def lecteur():
+                    while len(recus) < 20:
+                        recus.append(await lire(rapide))
+                tache = asyncio.create_task(lecteur())
+                for i in range(20):
+                    faux.canal.publier({"t": "imu", "v": i})
+                    await asyncio.sleep(0.01)
+                await asyncio.wait_for(tache, 3)
+                assert [e["v"] for e in recus] == list(range(20))
+                assert direct.abonnes == 1  # le lent est coupe
+                while await lire(lent) is not None:  # son flux se termine
+                    pass
+    lancer(scenario())
+
+
+def test_direct_sans_session(tmp_path):
+    cfg, cfgc = _config(tmp_path)
+    with TestClient(creer_app(cfg, cfgc, demarrer_direct=False), base_url="http://localhost") as c:
+        assert c.get("/api/direct").status_code == 401
+        assert c.get("/api/direct", headers={"Authorization": "Bearer faux"}).status_code == 401
+
+
+def test_memoire_stable():
+    async def scenario():
+        async with FauxCollecteur() as faux:
+            async with direct_en_marche(faux) as direct:
+                await attendre(lambda: direct.collecteur)
+                file = direct.abonner()
+                recus = 0
+
+                async def lecteur():
+                    nonlocal recus
+                    while recus < 5000:
+                        await lire(file)
+                        recus += 1
+                tache = asyncio.create_task(lecteur())
+                for i in range(5000):
+                    faux.canal.publier({"t": ("imu", "gps", "bms")[i % 3], "id": i % 2, "v": i})
+                    if i % 20 == 19:
+                        await asyncio.sleep(0.01)
+                await asyncio.wait_for(tache, 12)
+                assert len(direct.photo) <= 4  # imu, gps, bms0, bms1
+                assert file.qsize() == 0
+    lancer(scenario(), 15)
+
+
+# --- aides pour les essais par HTTP (serveur uvicorn reel) ---
+
+def _config(tmp_path):
+    texte = EXEMPLE.read_text(encoding="utf-8").split("\n[console]")[0].replace(
+        "/var/lib/hydro-serveur", tmp_path.as_posix())
+    p = tmp_path / "s.conf"
+    p.write_text(texte + f"\n[console]\norigine = {ORIGINE}\n", encoding="utf-8")
+    return charger_console(p)
+
+
+def _entetes(jeton):
+    return {"Authorization": f"Bearer {jeton}", "Host": "localhost"}
+
+
+async def _evenement(lignes) -> dict:
+    """Prochain evenement d'un flux SSE (ignore les lignes vides et les commentaires)."""
+    while True:
+        ligne = await asyncio.wait_for(anext(lignes), 3)
+        if ligne.startswith("data: "):
+            return json.loads(ligne[6:])
+
+
+@asynccontextmanager
+async def serveur_http(tmp_path, faux):
+    cfg, cfgc = _config(tmp_path)
+    cfg = dataclasses.replace(
+        cfg, adresse_complet=faux.adresse_complet, adresse_commandes=faux.adresse_commandes)
+    conn = base_console.ouvrir(cfgc.dossier_console / "console.db")
+    jeton = acces.ouvrir_session(conn, acces.creer_membre(conn, "Test", maintenant_ms()),
+                                 maintenant_ms())
+    conn.close()
+    app = creer_app(cfg, cfgc)
+    serveur = uvicorn.Server(uvicorn.Config(
+        app, host="127.0.0.1", port=0, lifespan="on", log_level="warning",
+        timeout_graceful_shutdown=2))
+    tache = asyncio.create_task(serveur.serve())
+    try:
+        await attendre(lambda: serveur.started or tache.done())
+        assert serveur.started
+        port = serveur.servers[0].sockets[0].getsockname()[1]
+        yield app, f"http://127.0.0.1:{port}", jeton
+    finally:
+        serveur.should_exit = True
+        await asyncio.wait_for(tache, 5)
