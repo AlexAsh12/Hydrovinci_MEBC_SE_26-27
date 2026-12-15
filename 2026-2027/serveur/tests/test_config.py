@@ -41,3 +41,11 @@ def test_cle_manquante(tmp_path):
 def test_fichier_absent(tmp_path):
     with pytest.raises(ErreurConfig):
         charger(tmp_path / "absent.conf")
+
+
+@pytest.mark.parametrize("fuseau", ["Europe/Pari", "Europe", "../etc", "a" * 300])
+def test_fuseau_inconnu(tmp_path, fuseau):
+    p = tmp_path / "s.conf"
+    p.write_text(EXEMPLE.read_text().replace("fuseau = Europe/Paris", f"fuseau = {fuseau}"))
+    with pytest.raises(ErreurConfig, match="fuseau"):
+        charger(p)

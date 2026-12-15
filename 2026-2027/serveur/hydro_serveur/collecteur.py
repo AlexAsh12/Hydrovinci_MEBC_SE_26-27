@@ -358,18 +358,34 @@ class Collecteur:
         journal.info("Direct public allume")
 
     async def _eteindre(self) -> int | None:
-        await self.vider()
+        """Eteint le Direct public ; ne peut pas echouer (R24). Ce qui protege la vie privee
+        passe d'abord et toujours : reglage a "0", etat en memoire, photo publique oubliee,
+        annonce de l'arret. Viennent ensuite, chacun a part, l'ecriture du tampon, la sortie
+        "Direct du" et le recalcul de public.db : une erreur y est journalisee, sans plus."""
         maintenant, depuis = self._maintenant(), self._depuis
-        sortie = sorties.creer_direct(self._connc, depuis, maintenant, self._config.fuseau)
-        with self._connc:
-            base.regler(self._connc, "direct_public", "0")
+        try:
+            with self._connc:
+                base.regler(self._connc, "direct_public", "0")
+        except Exception:  # noqa: BLE001 - le Direct s'eteint quand meme
+            journal.critical("Direct public : arret non enregistre dans complet.db, il se "
+                             "rallumera au redemarrage du collecteur", exc_info=True)
         self._direct_public, self._depuis = False, None
+        self._canal_public.oublier()
+        self._annoncer_direct(maintenant)
+        sortie = None
+        try:
+            await self.vider()
+        except Exception:  # noqa: BLE001
+            journal.exception("Direct public eteint : ecriture du tampon en erreur")
+        try:
+            sortie = sorties.creer_direct(self._connc, depuis, maintenant, self._config.fuseau)
+        except Exception:  # noqa: BLE001
+            journal.exception("Direct public eteint : sortie \"Direct du\" non creee")
         try:
             public.rafraichir(self._connc, self._connp, depuis, maintenant,
                               self._config.sondes_batteries, self._config.prefixe_batteries, None)
-        finally:
-            self._canal_public.oublier()
-            self._annoncer_direct(maintenant)
+        except Exception:  # noqa: BLE001
+            journal.exception("Direct public eteint : public.db non recalculee")
         journal.info("Direct public eteint (sortie %s)", sortie)
         return sortie
 

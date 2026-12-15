@@ -55,14 +55,25 @@ def nom_auto(debut_ms: int, fuseau: str, prefixe: str = "Sortie du") -> str:
     return f"{prefixe} {t:%d/%m/%Y %H:%M}"
 
 
+def _fini(v) -> bool:
+    """Vrai pour un nombre fini : une ligne ancienne de la base (d'avant R23) peut porter du
+    texte, un infini ou un entier demesure."""
+    if isinstance(v, bool):
+        return False
+    if isinstance(v, int):
+        return abs(v) <= 2**53
+    return isinstance(v, float) and math.isfinite(v)
+
+
 def _points_vitesse(conn, a: int, b: int) -> list[tuple[int, float]]:
     return [(e["ts"], e["vit"]) for e in lire(conn, a, b, ["gps"])
-            if e.get("fix") == 1 and e.get("vit") is not None]
+            if e.get("fix") == 1 and _fini(e.get("vit"))]
 
 
 def _points_trace(conn, a: int, b: int) -> list[tuple[int, float, float, float]]:
-    return [(e["ts"], e["lat"], e["lon"], e.get("vit", 0.0)) for e in lire(conn, a, b, ["gps"])
-            if e.get("fix") == 1 and e.get("lat") is not None and e.get("lon") is not None]
+    return [(e["ts"], e["lat"], e["lon"], e["vit"] if _fini(e.get("vit")) else 0.0)
+            for e in lire(conn, a, b, ["gps"])
+            if e.get("fix") == 1 and _fini(e.get("lat")) and _fini(e.get("lon"))]
 
 
 def _resume_de(conn, debut_ms: int, fin_ms: int) -> tuple[float, float]:
@@ -135,9 +146,10 @@ def publier(conn, sortie_id: int, publiee: bool) -> None:
 def creer_direct(conn, debut_ms: int, fin_ms: int, fuseau: str) -> int | None:
     """Sortie publiee couvrant un Direct public ; None s'il n'y a aucun point GPS valide."""
     with conn:
-        if not any(e.get("fix") == 1 for e in lire(conn, debut_ms, fin_ms, ["gps"])):
+        points = _points_trace(conn, debut_ms, fin_ms)
+        if not points:
             return None
-        distance, vmax = _resume_de(conn, debut_ms, fin_ms)
+        distance, vmax = resumer(points)
         curseur = conn.execute(
             "INSERT INTO sorties (debut_ms, fin_ms, nom, manuelle, publiee, distance_m, vmax_ms) "
             "VALUES (?, ?, ?, 1, 1, ?, ?)",

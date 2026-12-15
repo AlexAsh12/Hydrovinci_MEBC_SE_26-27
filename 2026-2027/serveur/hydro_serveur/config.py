@@ -2,6 +2,7 @@
 import configparser
 from dataclasses import dataclass
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
 class ErreurConfig(Exception):
@@ -64,6 +65,12 @@ def charger(chemin: Path) -> Config:
         valeur = cp.get(section, cle, fallback="").strip()
         return valeur or defaut
 
+    fuseau = facultatif("general", "fuseau", "Europe/Paris")
+    try:
+        ZoneInfo(fuseau)
+    except (ZoneInfoNotFoundError, ValueError, OSError):
+        raise ErreurConfig(f"configuration : fuseau inconnu ({fuseau}) dans {chemin}") from None
+
     sondes = frozenset(
         s.strip().upper()
         for s in (facultatif("batteries", "sondes", "") or "").split(",")
@@ -80,5 +87,5 @@ def charger(chemin: Path) -> Config:
         groupe_commandes=facultatif("local", "groupe_commandes", None),
         sondes_batteries=sondes,
         prefixe_batteries=facultatif("batteries", "prefixe", "Batterie"),
-        fuseau=facultatif("general", "fuseau", "Europe/Paris"),
+        fuseau=fuseau,
     )

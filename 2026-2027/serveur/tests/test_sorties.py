@@ -75,3 +75,18 @@ def test_modifier_refuse_fin_avant_debut(tmp_path):
         [m] = lister(c)
         assert (m["nom"], m["fin_ms"], m["manuelle"]) == ("Essais", 5 * MIN, 1)
         assert 0 < m["distance_m"] < s["distance_m"]
+
+
+def test_points_mal_formes_ignores(tmp_path):   # lignes d'avant R23
+    with closing(ouvrir(tmp_path / "c.db")) as c:
+        gps(c, 0, 10)
+        lat5 = 43.73 + 5 * 1e-4
+        with c:
+            c.executemany("INSERT INTO gps (ts, source, fix, lat, lon, vit) VALUES (?, 'direct', 1, ?, ?, ?)",
+                          [(MIN * 5 + 1, "45.81", 7.42, 2.0), (MIN * 5 + 2, lat5, 7.42, "vite"),
+                           (MIN * 5 + 3, lat5, 7.42, float("inf")), (MIN * 5 + 4, float("-inf"), 7.42, 2.0)])
+        mettre_a_jour(c, 0, 10 * MIN, "Europe/Paris")
+        [s] = lister(c)
+        assert s["vmax_ms"] == 2.0 and s["distance_m"] == pytest.approx(111.2, abs=1)
+        i = creer_direct(c, 0, 10 * MIN, "Europe/Paris")
+        assert [x["vmax_ms"] for x in lister(c) if x["id"] == i] == [2.0]

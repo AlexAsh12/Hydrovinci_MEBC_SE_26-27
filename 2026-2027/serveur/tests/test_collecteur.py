@@ -8,7 +8,7 @@ import time
 import pytest
 from outils import boite_synthetique, ecrire_boite
 
-from hydro_serveur import base, collecteur, commande, evenements, importation
+from hydro_serveur import base, collecteur, commande, evenements, importation, sorties
 from hydro_serveur.collecteur import Collecteur
 from hydro_serveur.commande import envoyer
 from hydro_serveur.config import Config
@@ -220,6 +220,75 @@ def test_direct_public_garde_au_redemarrage(tmp_path):
         assert [(s, json.loads(j)["allume"]) for s, j in directs] == [("serveur", True),
                                                                       ("serveur", False)]
     executer(tmp_path, scenario)
+
+
+def test_eteindre_meme_si_la_sortie_echoue(tmp_path, caplog, monkeypatch):   # R24
+    def creer_direct(*args):
+        raise RuntimeError("sortie impossible")
+
+    monkeypatch.setattr(sorties, "creer_direct", creer_direct)
+
+    async def scenario(banc):
+        r = await banc.client("public")
+        await banc.brancher()
+        assert (await banc.cmd("direct_public", allume=True))["direct_public"] is True
+        await banc.sim.emettre(GPS)
+        await lire_jusqua(r, lambda ev: ev["t"] == "gps")
+        rep = await banc.cmd("direct_public", allume=False)
+        assert rep == {"ok": True, "direct_public": False, "sortie": None}
+        lus = await lire_jusqua(r, lambda ev: ev["t"] == "direct")
+        assert lus[-1]["allume"] is False
+        # plus rien de public ensuite, ni en direct ni dans public.db
+        await banc.sim.emettre(GPS)
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(r.readline(), 0.5)
+        r2 = await banc.client("public")
+        assert await lire_jusqua(r2, lambda ev: True) == [lus[-1]]   # photo : l'annonce seule
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(r2.readline(), 0.3)
+        await banc.col.vider()
+        assert banc.public("SELECT COUNT(*) FROM gps") == [(0,)]
+        assert banc.complet("SELECT COUNT(*) FROM gps") == [(2,)]
+        assert banc.complet("SELECT valeur FROM reglages WHERE cle = 'direct_public'") == [("0",)]
+        # au redemarrage, le Direct reste eteint
+        await banc.col.arreter()
+        col2 = Collecteur(banc.config)
+        try:
+            await col2.demarrer()
+            assert (await banc.cmd("etat", col2))["direct_public"] is False
+        finally:
+            await banc.fermer_clients()
+            await col2.arreter()
+    executer(tmp_path, scenario)
+    assert "sortie impossible" in caplog.text
+
+
+def test_eteindre_meme_si_le_reglage_echoue(tmp_path, caplog, monkeypatch):   # R24
+    vrai = base.regler
+
+    def regler(conn, cle, valeur):
+        if (cle, valeur) == ("direct_public", "0"):
+            raise sqlite3.OperationalError("disk I/O error")
+        vrai(conn, cle, valeur)
+
+    monkeypatch.setattr(base, "regler", regler)
+
+    async def scenario(banc):
+        r = await banc.client("public")
+        await banc.brancher()
+        await banc.cmd("direct_public", allume=True)
+        rep = await banc.cmd("direct_public", allume=False)
+        assert rep == {"ok": True, "direct_public": False, "sortie": None}
+        lus = await lire_jusqua(r, lambda ev: ev["t"] == "direct" and ev["allume"] is False)
+        await banc.sim.emettre(GPS)
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(r.readline(), 0.5)
+        assert lus[-1]["allume"] is False
+        assert (await banc.cmd("etat"))["direct_public"] is False
+    executer(tmp_path, scenario)
+    critiques = [r for r in caplog.records if r.levelname == "CRITICAL"]
+    assert len(critiques) == 1 and "arret non enregistre" in critiques[0].getMessage()
+    assert "disk I/O error" in caplog.text
 
 
 def test_commandes_mal_formees(tmp_path):   # point a surveiller 5
