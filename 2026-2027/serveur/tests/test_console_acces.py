@@ -292,6 +292,52 @@ def test_reinvitation_ajoute_une_passkey(tmp_path):
         assert _connecter(c, a2).status_code == 200
 
 
+def test_invitation_console_refuse_un_nom_existant(tmp_path):
+    app, client, horloge, chemin = _console(tmp_path)
+    with client as c:
+        jeton_a = _inscrire(c, _inviter(chemin, "Alice", horloge()), Authentificateur()).json()["jeton"]
+        jeton_b = _inscrire(c, _inviter(chemin, "Bob", horloge()), Authentificateur()).json()["jeton"]
+        id_bob = _membres(c, jeton_a)["Bob"]["id"]
+        conn = _base(chemin)
+        try:
+            avant = conn.execute("SELECT COUNT(*) FROM invitations").fetchone()[0]
+        finally:
+            conn.close()
+        for nom in ("Alice", "Bob", " Bob "):            # soi, un autre actif
+            r = c.post("/api/membres/invitation", headers=_auth(jeton_a), json={"nom": nom})
+            assert r.status_code == 409 and r.json() == {"erreur": "nom deja pris"}
+        assert c.post("/api/membres/retirer", headers=_auth(jeton_a),
+                      json={"id": id_bob}).status_code == 200
+        r = c.post("/api/membres/invitation", headers=_auth(jeton_a), json={"nom": "Bob"})
+        assert r.status_code == 409                       # retire : pas non plus
+        assert c.get("/api/membres", headers=_auth(jeton_b)).status_code == 401
+        assert _membres(c, jeton_a)["Bob"]["actif"] is False
+    conn = _base(chemin)
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM invitations").fetchone()[0] == avant
+    finally:
+        conn.close()
+
+
+def test_commande_reinvite_un_nom_existant(tmp_path, capsys):
+    conf = _conf(tmp_path)
+
+    def inviter_ssh(nom):
+        assert invitation.main(["--config", str(conf), "--nom", nom]) == 0
+        return re.search(r"\b[0-9A-Z]{5}-[0-9A-Z]{5}-[0-9A-Z]{5}\b",
+                         capsys.readouterr().out).group(0)
+
+    app, client, horloge, chemin = _console(tmp_path)
+    with client as c:
+        a1, a2 = Authentificateur(), Authentificateur()
+        jeton = _inscrire(c, inviter_ssh("Alice"), a1).json()["jeton"]
+        assert _inscrire(c, inviter_ssh("Alice"), a2).status_code == 200
+        membres = _membres(c, jeton)
+        assert list(membres) == ["Alice"] and membres["Alice"]["passkeys"] == 2
+        assert _connecter(c, a1).status_code == 200
+        assert _connecter(c, a2).status_code == 200
+
+
 def test_defi_unique(tmp_path):
     app, client, horloge, chemin = _console(tmp_path)
     with client as c:

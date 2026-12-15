@@ -360,6 +360,9 @@ class Acces:
             nom = nom_valide(corps.get("nom"))
         except ValueError:
             return _erreur("nom", 400)
+        # un nom existant (actif ou retire) ne se reprend que par la commande SSH
+        if conn.execute("SELECT 1 FROM membres WHERE nom = ?", (nom,)).fetchone() is not None:
+            return _erreur("nom deja pris", 409)
         code = creer_invitation(conn, nom, self.maintenant())
         journaliser(conn, request.state.membre["nom"], _tailscale(request), "invitation",
                     {"nom": nom})
