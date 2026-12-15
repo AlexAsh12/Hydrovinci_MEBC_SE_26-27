@@ -23,6 +23,7 @@ fuseau = Europe/Paris
 
 [console]
 # Console d'equipe. Obligatoire pour la console : origine (le reste a des valeurs par defaut).
+# L'installateur ajoute origine et rp_id tout seul (nom .ts.net lu dans Tailscale) si elles manquent.
 # Sur la Pi : https://<pi>.<reseau>.ts.net (nom publie par "tailscale serve").
 # En developpement : origine = http://localhost:8081 et rp_id = localhost
 # origine = https://rpi-serveur.exemple.ts.net

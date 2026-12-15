@@ -43,15 +43,24 @@ for nom in complet public console; do
         continue
     fi
     rm -f "$dest.tmp"   # VACUUM INTO refuse d'ecrire dans un fichier qui existe
-    # console.db : lecture seule (groupe hydro-console, dossier en 2750 : on n'y ecrit jamais)
+    # console.db : lecture seule (groupe hydro-console, dossier en 2750 : on n'y ecrit jamais).
+    # Console arretee proprement : plus de -wal ni de -shm, tout est dans console.db, et le
+    # dossier interdit de les creer : lecture sans verrou (immutable) ; console en marche :
+    # lecture normale, -wal et -shm existent.
+    src="$base"
     ro=""
-    [ "$nom" = console ] && ro=-readonly
-    if ! sqlite3 $ro "$base" "VACUUM INTO '$dest.tmp'"; then
+    if [ "$nom" = console ]; then
+        ro=-readonly
+        [ -e "$base-wal" ] || src="file:$base?immutable=1"
+    fi
+    if ! sqlite3 $ro "$src" "VACUUM INTO '$dest.tmp'"; then
         echo "$nom : copie en erreur, base non sauvegardee" >&2
         rm -f "$dest.tmp"
         ECHEC=1
         continue
     fi
+    # La copie de console.db n'est lisible que par le collecteur (sauvegarde/ est en groupe hydro-complet)
+    [ "$nom" = console ] && chmod 0600 "$dest.tmp"
     mv -f "$dest.tmp" "$dest"
     echo "$nom : $dest"
 done

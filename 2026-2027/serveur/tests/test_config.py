@@ -1,3 +1,6 @@
+import configparser
+import re
+
 import pytest
 from pathlib import Path
 
@@ -70,6 +73,9 @@ def test_exemple_sans_origine_est_une_erreur():
         charger_console(EXEMPLE)
 
 
+CLES_CONSOLE = r"# (origine|rp_id|adresse|port|messages_prets|seuil_place_mo) = "
+
+
 def test_exemple_console_decommente(tmp_path):
     # La section [console] de l'exemple reste valide une fois ses lignes decommentees
     lignes = []
@@ -77,7 +83,7 @@ def test_exemple_console_decommente(tmp_path):
     for ligne in EXEMPLE.read_text(encoding="utf-8").splitlines():
         if ligne.startswith("["):
             dans_console = ligne == "[console]"
-        elif dans_console and ligne.startswith("# ") and " = " in ligne.split("#", 1)[1]:
+        elif dans_console and re.match(CLES_CONSOLE, ligne):
             ligne = ligne[2:]
         lignes.append(ligne)
     p = tmp_path / "s.conf"
@@ -88,3 +94,7 @@ def test_exemple_console_decommente(tmp_path):
     assert cfgc.adresse == "127.0.0.1" and cfgc.port == 8081
     assert cfgc.messages_prets == ("Rentre au ponton", "Ralentis", "Tout va bien ?")
     assert cfgc.seuil_place_mo == 2000
+    # aucune cle parasite (ex. une phrase de commentaire lue comme cle)
+    cp = configparser.ConfigParser()
+    cp.read(p, encoding="utf-8")
+    assert set(cp["console"]) == {"origine", "rp_id", "adresse", "port", "messages_prets", "seuil_place_mo"}

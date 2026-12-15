@@ -311,37 +311,67 @@ fi
 # Placeholder ecrit quand Tailscale n'est pas encore connecte : la console demarre mais
 # aucune connexion ne marche tant qu'il n'est pas remplace
 PLACEHOLDER=A-REMPLIR.ts.net
-ORIGINE_CONF=$(awk '/^\[/ { section = $0 } section == "[console]" && /^origine *=/ { print; exit }' "$CONF")
 CONSOLE_A_REMPLIR=0
-if [ -z "$ORIGINE_CONF" ]; then
-    # Section absente, ou presente sans origine (serveur.conf.exemple) : on ajoute les deux
-    # lignes, le reste du fichier n'est pas touche
-    if [ -n "$NOM_TS" ]; then
-        HOTE_CONSOLE=$NOM_TS
+CONSOLE_CONF_KO=0
+# Etat de [console] (en-tete, cles, casse, espaces, CRLF et "cle: valeur" toleres comme par
+# configparser) : en-tete present, origine non vide, rp_id non vide, origine = placeholder
+read -r C_ENTETE C_ORIGINE C_RPID C_PLACEHOLDER < <(awk '
+{ l = $0; gsub(/\r/, "", l); sub(/^[ \t]+/, "", l); sub(/[ \t]+$/, "", l) }
+l ~ /^\[/ { s = l; if (s == "[console]") h = 1; next }
+s == "[console]" {
+    k = tolower(l); v = l; sub(/^[^=:]*[=:][ \t]*/, "", v)
+    if (k ~ /^origine[ \t]*[=:]/ && v != "") { o = 1; if (v ~ /A-REMPLIR/) p = 1 }
+    if (k ~ /^rp_id[ \t]*[=:]/ && v != "") r = 1
+}
+END { printf "%d %d %d %d\n", h, o, r, p }' "$CONF")
+HOTE_CONSOLE=""
+if [ "$C_ORIGINE" -eq 0 ]; then
+    HOTE_CONSOLE=${NOM_TS:-$PLACEHOLDER}
+    [ -n "$NOM_TS" ] || CONSOLE_A_REMPLIR=1
+elif [ "$C_PLACEHOLDER" -eq 1 ]; then
+    if [ -n "$NOM_TS" ]; then HOTE_CONSOLE=$NOM_TS; else CONSOLE_A_REMPLIR=1; fi
+fi
+if [ -n "$HOTE_CONSOLE" ]; then
+    # Edition sur une copie, validee avec le vrai chargeur avant de remplacer serveur.conf (que
+    # le collecteur lit aussi) ; le reste du fichier n'est pas touche. Une cle origine ou rp_id
+    # vide est remplacee, jamais doublee.
+    NOUVEAU=$(mktemp /etc/hydro-serveur/serveur.conf.XXXXXX)
+    awk -v h="$C_ENTETE" -v o="$C_ORIGINE" -v r="$C_RPID" -v p="$C_PLACEHOLDER" \
+        -v hote="$HOTE_CONSOLE" -v marque="$CONSOLE_A_REMPLIR" -v ph="$PLACEHOLDER" '
+function cles() {
+    if (marque == 1) print "# A REMPLIR : nom .ts.net de la Pi (tailscale status --json, Self.DNSName), origine et rp_id"
+    if (!o) print "origine = https://" hote
+    if (!r) print "rp_id = " hote
+}
+{ l = $0; gsub(/\r/, "", l); sub(/^[ \t]+/, "", l); sub(/[ \t]+$/, "", l) }
+l ~ /^\[/ { s = l; print; if (s == "[console]") cles(); next }
+s == "[console]" {
+    k = tolower(l); v = l; sub(/^[^=:]*[=:][ \t]*/, "", v)
+    if (k ~ /^(origine|rp_id)[ \t]*[=:]/) {
+        if (v == "") next
+        if (p && v ~ /A-REMPLIR/) { print (k ~ /^origine/ ? "origine = https://" hote : "rp_id = " hote); next }
+    }
+    if (p && l ~ /^# A REMPLIR : nom/) next
+}
+{ print }
+END { if (!h) { print ""; print "[console]"; cles() } }' "$CONF" > "$NOUVEAU"
+    if ERREUR=$(PYTHONPATH=/opt/hydro-serveur /opt/hydro-serveur/venv/bin/python -c '
+import sys
+from hydro_serveur.config import charger_console
+charger_console(sys.argv[1])' "$NOUVEAU" 2>&1); then
+        cat "$NOUVEAU" > "$CONF"
     else
-        HOTE_CONSOLE=$PLACEHOLDER
-        CONSOLE_A_REMPLIR=1
+        CONSOLE_CONF_KO=1
+        echo "$ERREUR" >&2
+        echo "ATTENTION : la section [console] de $CONF n'a pas pu etre completee (fichier conserve tel quel)" >&2
     fi
-    if grep -q '^\[console\]' "$CONF"; then
-        sed -i "/^\[console\]/a origine = https://$HOTE_CONSOLE\nrp_id = $HOTE_CONSOLE" "$CONF"
-    else
-        printf '\n[console]\norigine = https://%s\nrp_id = %s\n' "$HOTE_CONSOLE" "$HOTE_CONSOLE" >> "$CONF"
-    fi
-    if [ "$CONSOLE_A_REMPLIR" -eq 1 ]; then
-        sed -i "/^origine = https:\/\/$PLACEHOLDER\$/i # A REMPLIR : nom .ts.net de la Pi (tailscale status --json, Self.DNSName), origine et rp_id" "$CONF"
-    fi
-elif printf '%s' "$ORIGINE_CONF" | grep -q 'A-REMPLIR'; then
-    if [ -n "$NOM_TS" ]; then
-        sed -i -e "s|^origine *= *https://$PLACEHOLDER\$|origine = https://$NOM_TS|" \
-               -e "s|^rp_id *= *$PLACEHOLDER\$|rp_id = $NOM_TS|" \
-               -e "/^# A REMPLIR : nom .ts.net/d" "$CONF"
-    else
-        CONSOLE_A_REMPLIR=1
-    fi
+    rm -f "$NOUVEAU"
 fi
 
-systemctl enable hydro-console
-systemctl restart hydro-console
+if [ "$CONSOLE_CONF_KO" -eq 0 ]; then
+    systemctl enable hydro-console
+    systemctl restart hydro-console
+fi
 
 # Publication HTTPS sur le reseau Tailscale seulement (jamais "tailscale funnel")
 SERVE_OK=0
@@ -364,6 +394,10 @@ echo "  Commande         : PYTHONPATH=/opt/hydro-serveur /opt/hydro-serveur/venv
 echo "  Console          : systemctl status hydro-console"
 echo "  $UTILISATEUR doit se reconnecter pour prendre ses nouveaux groupes (hydro-complet, hydro-commandes, hydro-import)"
 echo
+if [ "$CONSOLE_CONF_KO" -eq 1 ]; then
+    echo "A FAIRE : corriger la section [console] de $CONF (origine = https://<nom>.ts.net, rp_id = <nom>.ts.net),"
+    echo "  puis sudo systemctl enable --now hydro-console"
+fi
 if [ "$CONSOLE_A_REMPLIR" -eq 1 ]; then
     echo "A FAIRE : Tailscale n'est pas encore connecte, $CONF contient un nom a remplir."
     echo "  Ouvrir le lien de connexion Tailscale, puis relancer sudo ./installer.sh (le nom est alors"
