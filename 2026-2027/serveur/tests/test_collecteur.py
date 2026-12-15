@@ -613,6 +613,69 @@ def test_spectateur_reveille(tmp_path):
     executer(tmp_path, scenario, reseau="4g", sondage_s=60)
 
 
+def test_suivi_permanent_garde_la_4g(tmp_path):
+    async def scenario(banc):
+        async def battement():
+            while True:
+                await banc.sim.emettre({"t": "hb"})
+                await asyncio.sleep(0.1)
+
+        r = await banc.client("complet")
+        hb = asyncio.create_task(battement())
+        try:
+            # 4G, personne ne regarde : connexion courte puis 60 s de sondage
+            await lire_jusqua(r, lambda ev: ev["t"] == "liaison" and ev["connecte"] is False)
+            debut = time.monotonic()
+            assert await banc.cmd("suivi_permanent", allume=True) == {
+                "ok": True, "suivi_permanent": True}
+            await lire_jusqua(r, lambda ev: ev["t"] == "liaison" and ev["connecte"] is True,
+                              delai=1.0)
+            assert time.monotonic() - debut < 1.0
+            # aucun spectateur, aucun Direct public : la connexion reste ouverte
+            with pytest.raises(TimeoutError):
+                await lire_jusqua(r, lambda ev: ev["t"] == "liaison", delai=1.0)
+            etat = await banc.cmd("etat")
+            assert etat["liaison"]["connecte"] is True and etat["spectateurs"] == 0
+            assert etat["suivi_permanent"] is True and etat["direct_public"] is False
+            # idempotent ; ne touche ni au Direct public ni a public.db
+            assert (await banc.cmd("suivi_permanent", allume=True))["suivi_permanent"] is True
+            assert banc.complet("SELECT valeur FROM reglages WHERE cle = 'suivi_permanent'") \
+                == [("1",)]
+            assert banc.complet(
+                "SELECT COUNT(*) FROM reglages WHERE cle LIKE 'direct_public%'") == [(0,)]
+        finally:
+            hb.cancel()
+            await asyncio.gather(hb, return_exceptions=True)
+    executer(tmp_path, scenario, reseau="4g", sondage_s=60)
+
+
+def test_suivi_permanent_garde_apres_redemarrage(tmp_path):
+    async def scenario(banc):
+        assert (await banc.cmd("suivi_permanent", allume=True))["suivi_permanent"] is True
+        await banc.col.arreter()
+        col2 = Collecteur(banc.config)
+        try:
+            await col2.demarrer()
+            assert (await banc.cmd("etat", col2))["suivi_permanent"] is True
+            rep = await banc.cmd("suivi_permanent", col2, allume=False)
+            assert rep == {"ok": True, "suivi_permanent": False}
+            assert rep == await banc.cmd("suivi_permanent", col2, allume=False)   # idempotent
+        finally:
+            await col2.arreter()
+        assert banc.complet("SELECT valeur FROM reglages WHERE cle = 'suivi_permanent'") \
+            == [("0",)]
+    executer(tmp_path, scenario)
+
+
+def test_suivi_permanent_types(tmp_path):
+    async def scenario(banc):
+        for requete in ({"cmd": "suivi_permanent", "allume": "oui"}, {"cmd": "suivi_permanent"},
+                        {"cmd": "suivi_permanent", "allume": 1}):
+            assert (await envoyer(banc.col.adresses["commandes"], requete))["ok"] is False
+        assert (await banc.cmd("etat"))["suivi_permanent"] is False
+    executer(tmp_path, scenario)
+
+
 def test_commande_main(tmp_path, capsys):
     def ecrire_conf(config, commandes):
         chemin = tmp_path / "serveur.conf"

@@ -86,6 +86,7 @@ class Collecteur:
         self._connc = None
         self._connp = None
         self._direct_public = False
+        self._suivi_permanent = False
         self._depuis: int | None = None             # debut du Direct public en cours
         self._filtre = self._nouveau_filtre()
         self._tampon: list[tuple[dict, str]] = []   # (evenement, source) a ecrire dans complet.db
@@ -97,6 +98,7 @@ class Collecteur:
         self._commandes = Commandes({
             "etat": self._cmd_etat,
             "direct_public": self._cmd_direct_public,
+            "suivi_permanent": self._cmd_suivi_permanent,
             "spectateur": self._cmd_spectateur,
             "importer": self._cmd_importer,
             "fichiers": self._cmd_fichiers,
@@ -117,6 +119,7 @@ class Collecteur:
         self._connc = base.ouvrir(c.base_complete)
         self._connp = public.ouvrir_public(c.base_publique)
         self._direct_public = base.reglage(self._connc, "direct_public", "0") == "1"
+        self._suivi_permanent = base.reglage(self._connc, "suivi_permanent", "0") == "1"
         if self._direct_public:
             self._depuis = int(base.reglage(self._connc, "direct_public_depuis"))
         c.dossier_import.mkdir(parents=True, exist_ok=True)
@@ -203,7 +206,8 @@ class Collecteur:
         return sum(1 for t in self._spectateurs.values() if maintenant - t <= SPECTATEUR_MS)
 
     def _decision(self, reseau: str | None) -> bool:
-        return faut_il_rester(reseau, self._direct_public, self._spectateurs_actifs())
+        return faut_il_rester(reseau, self._direct_public or self._suivi_permanent,
+                              self._spectateurs_actifs())
 
     def _filtrer(self, ev: dict) -> list[dict]:
         try:
@@ -346,7 +350,8 @@ class Collecteur:
     async def _cmd_etat(self, req: dict) -> dict:
         e = self._lien.etat
         return {"liaison": {"connecte": e.connecte, "reseau": e.reseau, "dernier_ms": e.dernier_ms},
-                "direct_public": self._direct_public, "spectateurs": self._spectateurs_actifs()}
+                "direct_public": self._direct_public, "suivi_permanent": self._suivi_permanent,
+                "spectateurs": self._spectateurs_actifs()}
 
     async def _cmd_direct_public(self, req: dict) -> dict:
         allume = _booleen(req, "allume")
@@ -356,6 +361,17 @@ class Collecteur:
         elif not allume and self._direct_public:
             sortie = await self._eteindre()
         return {"direct_public": self._direct_public, "sortie": sortie}
+
+    async def _cmd_suivi_permanent(self, req: dict) -> dict:
+        """Garde le lien ouvert meme en 4G ; ne touche ni au Direct public ni a public.db."""
+        allume = _booleen(req, "allume")
+        if allume != self._suivi_permanent:
+            with self._connc:
+                base.regler(self._connc, "suivi_permanent", "1" if allume else "0")
+            self._suivi_permanent = allume
+            self._lien.reveil.set()
+            journal.info("Suivi permanent %s", "allume" if allume else "eteint")
+        return {"suivi_permanent": self._suivi_permanent}
 
     def _allumer(self) -> None:
         maintenant = self._maintenant()
