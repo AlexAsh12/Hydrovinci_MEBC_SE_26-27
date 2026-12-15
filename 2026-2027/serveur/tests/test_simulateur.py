@@ -2,7 +2,6 @@
 import _thread
 import asyncio
 import json
-import os
 import signal
 import sys
 import threading
@@ -248,12 +247,13 @@ def test_arreter_propre():
 
 
 def _ctrl_c() -> None:
-    """Ctrl+C depuis un autre thread. Sous Linux il faut un vrai signal : interrupt_main
-    n'ecrit pas dans le descripteur de reveil d'asyncio, la boucle ne se reveillerait jamais."""
+    """Ctrl+C depuis un autre thread. Sous Linux il faut un vrai signal, adresse au thread
+    principal : interrupt_main n'interrompt pas l'attente de la boucle asyncio (epoll), qui
+    sans descripteur de reveil ne se reveillerait jamais."""
     if sys.platform == "win32":
         _thread.interrupt_main()
     else:
-        os.kill(os.getpid(), signal.SIGINT)
+        signal.pthread_kill(threading.main_thread().ident, signal.SIGINT)
 
 
 def test_main_fichier(tmp_path, capsys):
