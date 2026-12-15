@@ -1,7 +1,9 @@
 """Tests du lien avec le bateau : vrai client httpx contre le bateau simule."""
 import asyncio
+import logging
 import time
 
+from hydro_serveur import flux
 from hydro_serveur.flux import (AnalyseurSSE, Lien, Photo, delai_reconnexion, faut_il_rester)
 from hydro_serveur.simulateur import Simulateur
 
@@ -202,3 +204,34 @@ def test_exception_du_rappel_ne_tue_pas_la_boucle():
         finally:
             await arreter(tache, sim)
     executer(scenario)
+
+
+def journal_du_lien(caplog) -> list[tuple[str, str]]:
+    return [(r.levelname, r.getMessage()) for r in caplog.records if r.name == "hydro_serveur.flux"]
+
+
+def test_journal_une_ligne_par_serie_d_echecs(caplog, monkeypatch):
+    monkeypatch.setattr(flux, "delai_reconnexion", lambda echecs: 0.02)
+    caplog.set_level(logging.DEBUG, logger="hydro_serveur.flux")
+
+    async def scenario():
+        sim = Simulateur([])
+        port = await sim.demarrer(lecture=False)
+        rec = Enregistreur()
+        # le bateau repond 404 (serveur a moitie demarre) : une serie d'echecs
+        lien = creer_lien(f"http://127.0.0.1:{port}/rien", rec, lambda r: True)
+        tache = asyncio.create_task(lien.tourner())
+        try:
+            assert await attendre(lambda: len(journal_du_lien(caplog)) >= 4, 2.0)
+            assert sim.connexions == 0
+            lien._url = f"http://127.0.0.1:{port}/flux"   # puis il sert le flux
+            assert await attendre(lambda: rec.etats == [True], 2.0)
+        finally:
+            await arreter(tache, sim)
+    executer(scenario)
+    lignes = journal_du_lien(caplog)
+    avertissements = [m for niveau, m in lignes if niveau == "WARNING"]
+    assert len(avertissements) == 1 and "404" in avertissements[0]
+    infos = [m for niveau, m in lignes if niveau == "INFO"]
+    assert len(infos) == 1 and "retabli" in infos[0]
+    assert len([m for niveau, m in lignes if niveau == "DEBUG"]) >= 3

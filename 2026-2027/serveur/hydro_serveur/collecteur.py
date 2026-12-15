@@ -294,25 +294,36 @@ class Collecteur:
         self._tailles = tailles
         return resultats
 
+    def _annuler_transactions(self) -> None:
+        for conn in (self._connc, self._connp):
+            if conn.in_transaction:
+                conn.rollback()
+
     def _importer_fichier(self, chemin: Path) -> dict:
-        """Importe un fichier ; tout echec le range dans refuses/ (R18) : il n'est pas repris
-        sans fin et ne bloque pas les fichiers suivants."""
+        """Importe un fichier ; un echec de l'import le range dans refuses/ (R18) : il n'est
+        pas repris sans fin et ne bloque pas les fichiers suivants. Une fois l'import valide
+        (et le fichier archive), une erreur de la suite est journalisee sans le refuser."""
         try:
             avant = self._etendues()
             r = importation.importer(self._connc, chemin, self._config.dossier_archive,
                                      self._maintenant())
-            journal.info("import de %s : %s", chemin.name, r.statut)
-            self._reprendre(r.plages, avant)
-            chemin.unlink()
         except importation.ErreurImport as e:
             journal.warning("import de %s refuse : %s", chemin.name, e)
             return self._refuser(chemin, str(e))
         except Exception as e:  # noqa: BLE001 - une boite noire abimee ne doit rien bloquer
             journal.exception("import de %s : erreur imprevue, fichier refuse", chemin.name)
-            for conn in (self._connc, self._connp):
-                if conn.in_transaction:
-                    conn.rollback()
+            self._annuler_transactions()
             return self._refuser(chemin, f"{type(e).__name__} : {e}")
+        journal.info("import de %s : %s", chemin.name, r.statut)
+        try:
+            self._reprendre(r.plages, avant)
+        except Exception:  # noqa: BLE001 - l'import est fait, il reste valide
+            journal.exception("import de %s : sorties et public.db non recalculees", chemin.name)
+            self._annuler_transactions()
+        try:
+            chemin.unlink()
+        except OSError:
+            journal.exception("import de %s : fichier laisse dans le dossier d'import", chemin.name)
         return {"nom": chemin.name, "statut": r.statut, "fichier_id": r.fichier_id}
 
     @staticmethod

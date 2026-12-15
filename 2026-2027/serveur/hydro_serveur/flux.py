@@ -105,11 +105,21 @@ class Lien:
                             raise httpx.HTTPStatusError(
                                 f"statut {reponse.status_code}", request=reponse.request, response=reponse)
                         connecte = True
+                        if echecs:
+                            journal.info("lien bateau retabli apres %d echec(s)", echecs)
                         echecs = 0
                         self._fixer_connecte(True)
                         sondage = await self._lire(reponse)
                 except (httpx.HTTPError, OSError) as erreur:
-                    journal.debug("lien bateau : %r", erreur)
+                    # une ligne par serie d'echecs, pas une par essai (le bateau peut etre
+                    # eteint des semaines)
+                    if not connecte and echecs == 0:
+                        journal.warning("lien bateau : connexion impossible (%r), nouveaux "
+                                        "essais sans autre message", erreur)
+                    elif connecte:
+                        journal.info("lien bateau coupe : %r", erreur)
+                    else:
+                        journal.debug("lien bateau : %r", erreur)
                 if connecte:
                     pause = self._sondage_s if sondage else PAUSE_S
                 else:

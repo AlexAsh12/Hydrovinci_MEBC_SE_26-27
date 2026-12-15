@@ -10,6 +10,7 @@ import logging
 import os
 import shutil
 import socket
+import stat
 import sys
 from collections.abc import Awaitable, Callable
 
@@ -47,12 +48,17 @@ async def ouvrir_serveur(adresse: str, sur_client, groupe: str | None = None) ->
     genre, a, port = _analyser(adresse)
     if genre == "tcp":
         return await asyncio.start_server(sur_client, a, port, limit=TAILLE_MAX_LIGNE)
-    # unix : on retire l'ancien fichier, on lie le socket, on fixe droits 0660 et
-    # groupe, et seulement ensuite on ecoute : jamais joignable avec de mauvais droits.
+    # unix : on retire l'ancien socket (laisse par un collecteur arrete) mais jamais un
+    # autre fichier, on lie le socket, on fixe droits 0660 et groupe, et seulement ensuite
+    # on ecoute : jamais joignable avec de mauvais droits.
     try:
-        os.unlink(a)
+        mode = os.lstat(a).st_mode
     except FileNotFoundError:
         pass
+    else:
+        if not stat.S_ISSOCK(mode):
+            raise FileExistsError(f"{a} existe et n'est pas un socket : a retirer a la main")
+        os.unlink(a)
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
         ancien = os.umask(0o117)

@@ -49,3 +49,16 @@ def test_fuseau_inconnu(tmp_path, fuseau):
     p.write_text(EXEMPLE.read_text().replace("fuseau = Europe/Paris", f"fuseau = {fuseau}"))
     with pytest.raises(ErreurConfig, match="fuseau"):
         charger(p)
+
+
+def test_pourcent_garde_tel_quel(tmp_path):   # pas d'interpolation
+    p = tmp_path / "s.conf"
+    p.write_text(EXEMPLE.read_text().replace("prefixe = Batterie", "prefixe = Batterie 100%"))
+    assert charger(p).prefixe_batteries == "Batterie 100%"
+
+
+def test_fichier_pas_en_utf8(tmp_path):
+    p = tmp_path / "s.conf"
+    p.write_bytes(EXEMPLE.read_bytes().replace(b"prefixe = Batterie", b"prefixe = Batterie \xe9"))
+    with pytest.raises(ErreurConfig, match="illisible"):
+        charger(p)

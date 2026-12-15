@@ -306,10 +306,13 @@ def test_adresse_reelle_tcp_et_unix():
 @pytest.mark.skipif(sys.platform == "win32", reason="unix seulement")
 def test_unix(tmp_path):
     import os
+    import socket
     import stat
 
     chemin = tmp_path / "s.sock"
-    chemin.write_text("vieux")  # fichier perime a remplacer
+    perime = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    perime.bind(str(chemin))   # socket laisse par un collecteur arrete : a remplacer
+    perime.close()
 
     async def scenario():
         canal = Canal()
@@ -373,6 +376,15 @@ def test_abonne_retire_est_vraiment_ferme():
 
     with asyncio.Runner(loop_factory=asyncio.SelectorEventLoop) as runner:
         runner.run(borne())
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="unix seulement")
+def test_unix_ne_remplace_qu_un_socket(tmp_path):
+    chemin = tmp_path / "s.sock"
+    chemin.write_text("donnees")   # un vrai fichier a cet endroit : on n'y touche pas
+    with pytest.raises(FileExistsError, match="pas un socket"):
+        lancer(ouvrir_serveur(f"unix:{chemin}", lambda r, w: None))
+    assert chemin.read_text() == "donnees"
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="unix seulement")

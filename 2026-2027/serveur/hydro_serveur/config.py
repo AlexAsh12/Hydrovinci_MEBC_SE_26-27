@@ -42,10 +42,10 @@ class Config:
 
 def charger(chemin: Path) -> Config:
     chemin = Path(chemin)
-    cp = configparser.ConfigParser()
+    cp = configparser.ConfigParser(interpolation=None)   # un "%" reste un "%"
     try:
         lus = cp.read(chemin, encoding="utf-8")
-    except (OSError, configparser.Error) as e:
+    except (OSError, UnicodeDecodeError, configparser.Error) as e:
         raise ErreurConfig(f"configuration illisible ({chemin}) : {e}") from e
     if not lus:
         raise ErreurConfig(f"fichier de configuration absent : {chemin}")

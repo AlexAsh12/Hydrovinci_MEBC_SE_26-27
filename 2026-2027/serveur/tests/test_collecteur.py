@@ -410,6 +410,28 @@ def test_boite_refusee_sans_bloquer_les_suivantes(tmp_path, caplog, monkeypatch)
     assert f"import de {NOM_BOITE}" in caplog.text and "RuntimeError" in caplog.text
 
 
+def test_import_garde_son_statut_si_la_suite_echoue(tmp_path, caplog, monkeypatch):
+    # l'import est valide et le fichier archive : une erreur en recalculant sorties et
+    # public.db est journalisee, le fichier n'est pas refuse
+    def reprendre(self, plages, avant):
+        raise RuntimeError("reprise impossible")
+
+    monkeypatch.setattr(Collecteur, "_reprendre", reprendre)
+
+    async def scenario(banc):
+        dossier = banc.config.dossier_import
+        ecrire_boite(dossier, NOM_BOITE, boite_synthetique())
+        resultats = (await banc.cmd("importer"))["resultats"]
+        assert [(r["nom"], r["statut"]) for r in resultats] == [(NOM_BOITE, "importe")]
+        assert isinstance(resultats[0]["fichier_id"], int)
+        assert [p for p in dossier.rglob("*") if p.is_file()] == []
+        assert (banc.config.dossier_archive / NOM_BOITE).is_file()
+        assert banc.complet("SELECT COUNT(*) FROM imu") == [(10,)]
+    executer(tmp_path, scenario)
+    assert "reprise impossible" in caplog.text and "Traceback" in caplog.text
+    assert "refuse" not in caplog.text
+
+
 def test_lien_relance_apres_une_erreur(tmp_path, caplog, monkeypatch):   # R19
     # une ligne du bateau qui fait lever lire_ligne (RecursionError sur un JSON tres imbrique) :
     # le lien s'arrete ; le collecteur le journalise, marque la liaison coupee et le relance
