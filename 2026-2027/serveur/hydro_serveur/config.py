@@ -2,6 +2,7 @@
 import configparser
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
@@ -40,8 +41,20 @@ class Config:
         return self.dossier_donnees / "import"
 
 
-def charger(chemin: Path) -> Config:
-    chemin = Path(chemin)
+@dataclass(frozen=True)
+class ConfigConsole:
+    adresse: str
+    port: int
+    origine: str
+    rp_id: str
+    hotes: frozenset[str]
+    url_bateau: str
+    messages_prets: tuple[str, ...]
+    seuil_place_mo: int
+    dossier_console: Path
+
+
+def _lire(chemin: Path) -> configparser.ConfigParser:
     cp = configparser.ConfigParser(interpolation=None)   # un "%" reste un "%"
     try:
         lus = cp.read(chemin, encoding="utf-8")
@@ -49,6 +62,12 @@ def charger(chemin: Path) -> Config:
         raise ErreurConfig(f"configuration illisible ({chemin}) : {e}") from e
     if not lus:
         raise ErreurConfig(f"fichier de configuration absent : {chemin}")
+    return cp
+
+
+def charger(chemin: Path) -> Config:
+    chemin = Path(chemin)
+    cp = _lire(chemin)
 
     def requis(section: str, cle: str) -> str:
         try:
@@ -88,4 +107,43 @@ def charger(chemin: Path) -> Config:
         sondes_batteries=sondes,
         prefixe_batteries=facultatif("batteries", "prefixe", "Batterie"),
         fuseau=fuseau,
+    )
+
+
+def charger_console(chemin: Path) -> tuple[Config, ConfigConsole]:
+    """Lit la configuration commune et la section [console]."""
+    chemin = Path(chemin)
+    cfg = charger(chemin)
+    cp = _lire(chemin)
+
+    def lire(cle: str, defaut: str = "") -> str:
+        return cp.get("console", cle, fallback="").strip() or defaut
+
+    def entier(cle: str, defaut: int) -> int:
+        try:
+            return int(lire(cle, str(defaut)))
+        except ValueError:
+            raise ErreurConfig(
+                f"configuration : [console] {cle} doit etre un entier dans {chemin}") from None
+
+    origine = lire("origine")
+    if not origine:
+        raise ErreurConfig(f"configuration : cle [console] origine manquante dans {chemin}")
+    rp_id = lire("rp_id") or urlparse(origine).hostname or ""
+    if not rp_id:
+        raise ErreurConfig(f"configuration : [console] origine illisible dans {chemin}")
+    url_bateau = cfg.url_flux.rstrip("/")
+    if url_bateau.endswith("/flux"):
+        url_bateau = url_bateau[: -len("/flux")]
+    messages = tuple(m.strip() for m in lire("messages_prets").split("|") if m.strip())
+    return cfg, ConfigConsole(
+        adresse=lire("adresse", "127.0.0.1"),
+        port=entier("port", 8081),
+        origine=origine.rstrip("/"),
+        rp_id=rp_id,
+        hotes=frozenset({rp_id, "localhost", "127.0.0.1"}),
+        url_bateau=url_bateau,
+        messages_prets=messages,
+        seuil_place_mo=entier("seuil_place_mo", 2000),
+        dossier_console=cfg.dossier_donnees / "console",
     )

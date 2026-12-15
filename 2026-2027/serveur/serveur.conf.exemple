@@ -20,3 +20,16 @@ prefixe = Batterie
 
 [general]
 fuseau = Europe/Paris
+
+[console]
+# Console d'equipe. Obligatoire pour la console : origine (le reste a des valeurs par defaut).
+# Sur la Pi : https://<pi>.<reseau>.ts.net (nom publie par "tailscale serve").
+# En developpement : origine = http://localhost:8081 et rp_id = localhost
+# origine = https://rpi-serveur.exemple.ts.net
+# rp_id = rpi-serveur.exemple.ts.net
+# adresse = 127.0.0.1
+# port = 8081
+# messages prets pour le pilote, separes par "|"
+# messages_prets = Rentre au ponton|Ralentis|Tout va bien ?
+# place libre minimale (Mo) pour accepter un import
+# seuil_place_mo = 2000
