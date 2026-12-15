@@ -1,0 +1,16 @@
+[Unit]
+Description=Serveur sol : sauvegarde des bases (sept copies tournantes)
+
+[Service]
+Type=oneshot
+User=hydro-collecte
+Group=hydro-collecte
+SupplementaryGroups=hydro-complet hydro-public
+UMask=0027
+ExecStart=/opt/hydro-serveur/sauvegarder.sh
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+# sqlite ecrit le fichier -shm a cote d'une base en WAL
+ReadWritePaths=/var/lib/hydro-serveur

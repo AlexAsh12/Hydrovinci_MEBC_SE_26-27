@@ -1,0 +1,27 @@
+[Unit]
+Description=Serveur sol : collecteur
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+User=hydro-collecte
+Group=hydro-collecte
+SupplementaryGroups=hydro-complet hydro-public hydro-commandes hydro-import
+Environment=PYTHONPATH=/opt/hydro-serveur
+WorkingDirectory=/opt/hydro-serveur
+ExecStart=/opt/hydro-serveur/venv/bin/python -m hydro_serveur.collecteur --config /etc/hydro-serveur/serveur.conf
+RuntimeDirectory=hydro-serveur
+RuntimeDirectoryMode=0755
+UMask=0027
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/hydro-serveur
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

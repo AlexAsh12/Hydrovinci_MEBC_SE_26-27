@@ -5,12 +5,17 @@
 #   - pare-feu : SSH depuis le reseau local, tout depuis Tailscale, le reste bloque
 #   - Tailscale (meme reseau que le bateau)
 #   - Wi-Fi sans mise en veille, Bluetooth coupe, journaux limites
+#   - utilisateurs et groupes du serveur sol, avec une regle de pare-feu qui
+#     n'autorise le collecteur qu'a parler au bateau (BATEAU_TS) et en local
+#   - collecteur du serveur sol : code, environnement Python, configuration,
+#     dossiers de donnees, services systemd, sauvegarde quotidienne des bases
 #
 # Usage, depuis le depot :
 #   cd ~/Hydrovinci_MEBC_SE_26-27/2026-2027/serveur
 #   sudo ./installer.sh
 # Peut etre relance sans risque. A la premiere fois, ouvrir le lien de
 # connexion Tailscale affiche avec le compte Tailscale de l'equipe.
+# Adresse Tailscale du bateau (autre valeur : sudo BATEAU_TS=100.x.y.z ./installer.sh).
 set -euo pipefail
 
 if [ "$(id -u)" -ne 0 ]; then
@@ -18,9 +23,17 @@ if [ "$(id -u)" -ne 0 ]; then
     exit 1
 fi
 
+BATEAU_TS=${BATEAU_TS:-100.117.22.0}
+ICI=$(cd "$(dirname "$0")" && pwd)
 UTILISATEUR=${SUDO_USER:-hydrovinci}
 NOM=$(hostname)
 REDEMARRAGE=0
+
+# Cette valeur finit dans les regles nftables : on n'accepte qu'une adresse IPv4
+if ! printf '%s' "$BATEAU_TS" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$'; then
+    echo "BATEAU_TS n'est pas une adresse IPv4 : $BATEAU_TS" >&2
+    exit 1
+fi
 
 if [ ! -s "/home/$UTILISATEUR/.ssh/authorized_keys" ]; then
     echo "Aucune cle SSH pour $UTILISATEUR : le SSH par mot de passe va etre coupe, ajouter une cle d'abord" >&2
@@ -32,7 +45,7 @@ export DEBIAN_FRONTEND=noninteractive
 APT_OPTIONS=(-y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
 apt-get update
 apt-get full-upgrade "${APT_OPTIONS[@]}"
-apt-get install "${APT_OPTIONS[@]}" nftables unattended-upgrades curl
+apt-get install "${APT_OPTIONS[@]}" nftables unattended-upgrades curl python3-venv sqlite3
 
 echo "== Correctifs de securite installes chaque jour, sans redemarrage automatique"
 cat > /etc/apt/apt.conf.d/20auto-upgrades <<'EOF'
@@ -85,6 +98,16 @@ if ! grep -q -- '--no-logs-no-support' "/proc/$(systemctl show -p MainPID --valu
     systemctl restart tailscaled
 fi
 
+echo "== Utilisateurs du serveur sol"
+# Avant le pare-feu : nftables resout le nom hydro-collecte au chargement des regles
+for groupe in hydro-complet hydro-public hydro-commandes hydro-import; do
+    groupadd --system -f "$groupe"
+done
+if ! id -u hydro-collecte >/dev/null 2>&1; then
+    useradd --system --no-create-home --shell /usr/sbin/nologin --user-group hydro-collecte
+fi
+usermod -aG hydro-complet,hydro-commandes,hydro-import "$UTILISATEUR"
+
 echo "== Pare-feu"
 # Table a part, sans "flush ruleset" : les regles de Tailscale restent en place
 cat > /etc/nftables.conf <<'EOF'
@@ -121,8 +144,16 @@ table inet hydrovinci {
     chain transfert {
         type filter hook forward priority filter; policy drop;
     }
+
+    chain sortie {
+        type filter hook output priority filter; policy accept;
+        meta skuid "hydro-collecte" oif lo accept
+        meta skuid "hydro-collecte" ip daddr __BATEAU_TS__ tcp dport 80 accept
+        meta skuid "hydro-collecte" drop
+    }
 }
 EOF
+sed -i "s/__BATEAU_TS__/$BATEAU_TS/" /etc/nftables.conf
 nft -c -f /etc/nftables.conf
 nft -f /etc/nftables.conf
 systemctl enable nftables
@@ -149,6 +180,46 @@ SystemMaxUse=200M
 EOF
 systemctl restart systemd-journald
 
+echo "== Serveur sol : collecteur"
+# Code : copie propre, sans __pycache__ (remplace la version precedente)
+install -d -m 0755 /opt/hydro-serveur
+rm -rf /opt/hydro-serveur/hydro_serveur
+cp -r "$ICI/hydro_serveur" /opt/hydro-serveur/hydro_serveur
+find /opt/hydro-serveur/hydro_serveur -name __pycache__ -type d -prune -exec rm -rf {} +
+chown -R root:root /opt/hydro-serveur/hydro_serveur
+chmod -R u=rwX,go=rX /opt/hydro-serveur/hydro_serveur
+install -m 0644 -o root -g root "$ICI/requirements.txt" /opt/hydro-serveur/requirements.txt
+install -m 0755 -o root -g root "$ICI/sauvegarder.sh" /opt/hydro-serveur/sauvegarder.sh
+if [ ! -x /opt/hydro-serveur/venv/bin/python ]; then
+    python3 -m venv /opt/hydro-serveur/venv
+fi
+/opt/hydro-serveur/venv/bin/pip install -r /opt/hydro-serveur/requirements.txt
+
+# Configuration : jamais ecrasee, l'equipe peut l'avoir modifiee
+install -d -m 0755 -o root -g root /etc/hydro-serveur
+if [ ! -f /etc/hydro-serveur/serveur.conf ]; then
+    install -m 0644 -o root -g root "$ICI/serveur.conf.exemple" /etc/hydro-serveur/serveur.conf
+    sed -i "s|^flux *=.*|flux = http://$BATEAU_TS/flux|" /etc/hydro-serveur/serveur.conf
+fi
+
+# Donnees : le bit setgid (2 en tete) donne aux bases le groupe du dossier, lisible par
+# la console et Grafana
+D=/var/lib/hydro-serveur
+install -d -m 0755 -o hydro-collecte -g hydro-collecte "$D"
+install -d -m 2750 -o hydro-collecte -g hydro-complet "$D/complet" "$D/boite-noire" "$D/sauvegarde"
+install -d -m 2750 -o hydro-collecte -g hydro-public "$D/public"
+install -d -m 2770 -o hydro-collecte -g hydro-import "$D/import" "$D/import/refuses"
+# Certaines versions d'install oublient le bit setgid : on le force
+chmod 2750 "$D/complet" "$D/boite-noire" "$D/sauvegarde" "$D/public"
+chmod 2770 "$D/import" "$D/import/refuses"
+
+install -m 0644 -o root -g root "$ICI"/systemd/hydro-collecteur.service \
+    "$ICI"/systemd/hydro-sauvegarde.service "$ICI"/systemd/hydro-sauvegarde.timer \
+    /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now hydro-collecteur hydro-sauvegarde.timer
+systemctl restart hydro-collecteur
+
 echo "== Connexion au reseau Tailscale de l'equipe"
 # --accept-dns=false : NetworkManager garde la main sur les DNS
 if tailscale status --json 2>/dev/null | grep -q '"BackendState": *"Running"'; then
@@ -164,6 +235,9 @@ echo
 echo "Termine."
 echo "  SSH reseau local : ssh $UTILISATEUR@$NOM"
 echo "  SSH Tailscale    : ssh $UTILISATEUR@$(tailscale ip -4 2>/dev/null || echo '<adresse Tailscale>')"
+echo "  Collecteur       : systemctl status hydro-collecteur"
+echo "  Commande         : PYTHONPATH=/opt/hydro-serveur /opt/hydro-serveur/venv/bin/python -m hydro_serveur.commande --config /etc/hydro-serveur/serveur.conf '{\"cmd\":\"etat\"}'"
+echo "  $UTILISATEUR doit se reconnecter pour prendre ses nouveaux groupes (hydro-complet, hydro-commandes, hydro-import)"
 if [ "$REDEMARRAGE" -eq 1 ]; then
     echo "Redemarrage necessaire pour finir : sudo reboot"
 fi
