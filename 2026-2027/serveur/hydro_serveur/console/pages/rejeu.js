@@ -10,16 +10,18 @@
  * - instruments et bateau : une "fenetre" /api/series autour de l'instant (FENETRE_POINTS
  *   par champ, longueur selon la vitesse de lecture), redemandee quand l'horloge avance ;
  *   position et attitude y sont interpolees (horloge.js) ;
- * - ce que /api/series ne rend pas (les deux BMS a part, les sondes, la source de la
- *   vitesse) : une "photo", les dernieres lignes avant l'instant lues dans l'export CSV
- *   sur quelques secondes, au plus une fois par seconde.
+ * - "photo" de l'instant : /api/instant (derniere mesure de chaque sorte, 10 s au plus
+ *   avant, au format du bateau) pour ce qui ne s'interpole pas (les deux BMS, les sondes,
+ *   la source de la vitesse) et en attendant la fenetre apres un saut ; 3 par seconde au
+ *   plus en lecture, une a chaque saut (la demande d'avant est annulee).
+ * Les caps regroupes par le serveur sont des moyennes circulaires (historique.py).
  * Les instruments sont ceux du direct (instruments.js), nourris d'evenements rebatis au
  * format du bateau : memes unites que le tableau de bord du bateau.
  */
 import { api, ErreurApi, heureServeur, obtenir } from "./api.js";
 import { creerCarte } from "./carte.js";
 import { creerCourbesHistorique } from "./courbes.js";
-import { Horloge, VITESSES, capMoyen, indice, interpoler, interpolerCap } from "./horloge.js";
+import { Horloge, VITESSES, indice, interpoler, interpolerCap } from "./horloge.js";
 import { creerInstruments, NOEUDS } from "./instruments.js";
 
 const $ = (id) => document.getElementById(id);
@@ -31,23 +33,20 @@ const FENETRE_PAR_VITESSE_MS = 40000;   // une fenetre dure ~40 s de lecture
 const ECART_MS = 5000;                  // trou de mesures : pas d'interpolation au-dela
 const IMU_FRAIS_MS = 3000;              // comme le direct : cap de l'IMU s'il est frais
 const ATTENTE_ERREUR_MS = 3000;
-const PERIODE_PHOTO_MS = 1000;          // en lecture
-const ATTENTE_PHOTO_MS = 150;           // a l'arret (saut, curseur)
-const PHOTO_AVANT_MS = { bms: 5000, temp: 10000, vitesse: 3000 };
+const PERIODE_PHOTO_MS = 333;           // en lecture : 3 par seconde au plus
+const PERIODE_SAUT_MS = 100;            // curseur tire : une demande par 100 ms au plus
 const PERIODE_PARCOURS_MS = 200;
 const PERIODE_LIBRE_MS = 3 * 3600000;
 const CHAMPS_FENETRE = ["imu.cap", "imu.roulis", "imu.tangage", "imu.incertitude",
   "gps.fix", "gps.lat", "gps.lon", "gps.vit", "gps.cap",
   "vitesse.ms", "vitesse.sigma", "power.mv", "power.ma", "power.mw"];
-const CAPS = { "imu.cap": 36000, "gps.cap": 360 };
-const LISTES = new Set(["cellules", "temps", "sondes"]);
-const TEXTES = new Set(["heure", "source", "src"]);
 
 let vue = null;               // carte, instruments, courbes : crees une fois
 let generation = 0;           // vue quittee ou periode changee : les reponses d'avant sont jetees
 let genVue = 0;               // vue quittee : la liste des sorties d'avant est jetee
 let image = 0;
-let reveil = 0;
+let reveil = 0;               // minuterie qui relance le dessin (essai suivant)
+let reveilA = Infinity;
 let horloge = null;
 let vitesse = 1;
 let periode = null;           // { debut, fin, titre }
@@ -57,8 +56,9 @@ let capsTrace = [];           // route GPS, null si inconnue
 let fenetre = null;           // { debut, fin, longueur, pas, s: { champ: { ts, v } } }
 let fenetreDemandee = null;   // { debut, fin, controle }
 let fenetreRepos = 0;         // apres une erreur, pas de nouvelle demande avant (mur)
-let photo = null;             // { instant, bms1, bms2, temp, vitesse }
-let photoDemandee = null;     // AbortController
+let photo = null;             // { instant, evs : reponse de /api/instant }
+let photoDemandee = null;     // { instant, controle }
+let photoUrgente = false;     // saut : la photo d'avant ne sert plus
 let dernierePhoto = -Infinity;
 let dernierParcours = -Infinity;
 let curseurTenu = false;
@@ -156,10 +156,20 @@ async function chargerSorties(gen) {
 function couper() {
   if (fenetreDemandee) fenetreDemandee.controle.abort();
   fenetreDemandee = null;
-  if (photoDemandee) photoDemandee.abort();
+  if (photoDemandee) photoDemandee.controle.abort();
   photoDemandee = null;
   clearTimeout(reveil);
   reveil = 0;
+  reveilA = Infinity;
+}
+
+/* Redessine dans ms (garde la relance la plus proche) */
+function reveiller(ms) {
+  const a = performance.now() + ms;
+  if (reveil && reveilA <= a) return;
+  clearTimeout(reveil);
+  reveilA = a;
+  reveil = setTimeout(() => { reveil = 0; reveilA = Infinity; planifier(); }, ms);
 }
 
 async function choisirPeriode(debut, fin, titre) {
@@ -174,6 +184,7 @@ async function choisirPeriode(debut, fin, titre) {
   fenetre = null;
   fenetreRepos = 0;
   photo = null;
+  photoUrgente = false;
   dernierePhoto = -Infinity;
   dernierParcours = -Infinity;
 
@@ -286,8 +297,7 @@ function demanderFenetre(t, mur) {
       for (const champ of CHAMPS_FENETRE) {
         const d = r && r[champ];
         if (!d) { s[champ] = { ts: [], v: [] }; continue; }
-        const tour = CAPS[champ];
-        s[champ] = { ts: d.ts, v: tour ? d.moy.map((m, i) => capMoyen(d.min[i], m, d.max[i], tour)) : d.moy };
+        s[champ] = { ts: d.ts, v: d.moy };
       }
       fenetre = { debut: b.debut, fin: b.fin, longueur: b.longueur,
         pas: Math.ceil((b.fin - b.debut + 1) / FENETRE_POINTS), s };
@@ -299,85 +309,39 @@ function demanderFenetre(t, mur) {
       if (erreurSession(e)) return;
       texte($("etat-rejeu"), "Mesures indisponibles : " + e.message + " (nouvel essai…)");
       fenetreRepos = performance.now() + ATTENTE_ERREUR_MS;
-      clearTimeout(reveil);
-      reveil = setTimeout(planifier, ATTENTE_ERREUR_MS);
+      reveiller(ATTENTE_ERREUR_MS);
     });
 }
 
-/* --- photo : BMS, sondes, source de la vitesse (export CSV de quelques secondes) -------- */
-
-/* CSV de l'export (RFC 4180, guillemets doubles) -> objets ; les listes sont du JSON */
-function lireCsv(contenu) {
-  const lignes = [];
-  let champ = "", ligne = [], guillemets = false;
-  for (let i = 0; i < contenu.length; i++) {
-    const c = contenu[i];
-    if (guillemets) {
-      if (c === '"') {
-        if (contenu[i + 1] === '"') { champ += '"'; i++; } else guillemets = false;
-      } else champ += c;
-    } else if (c === '"') guillemets = true;
-    else if (c === ",") { ligne.push(champ); champ = ""; }
-    else if (c === "\n" || c === "\r") {
-      if (c === "\r" && contenu[i + 1] === "\n") i++;
-      ligne.push(champ); champ = "";
-      lignes.push(ligne); ligne = [];
-    } else champ += c;
-  }
-  if (champ || ligne.length) { ligne.push(champ); lignes.push(ligne); }
-  const [entete, ...reste] = lignes;
-  if (!entete) return [];
-  return reste.map((l) => {
-    const o = {};
-    entete.forEach((nom, i) => {
-      const v = l[i] ?? "";
-      if (nom === "ts_ms") o.ts = Number(v);
-      else if (TEXTES.has(nom)) o[nom] = v;
-      else if (v === "") o[nom] = null;
-      else if (LISTES.has(nom)) { try { o[nom] = JSON.parse(v); } catch { o[nom] = null; } }
-      else o[nom] = Number(v);
-    });
-    return o;
-  });
-}
-
-async function lignesAvant(sorte, t, signal) {
-  const r = await obtenir(`/api/export.csv?sorte=${sorte}&debut=${Math.floor(t - PHOTO_AVANT_MS[sorte])}` +
-    `&fin=${Math.floor(t)}`, { signal });
-  return lireCsv(await r.text());
-}
+/* --- photo : etat a l'instant, /api/instant ------------------------------------------- */
 
 function demanderPhoto(t, mur) {
-  if (photoDemandee || (photo && photo.instant === t)) return;
-  const attente = (horloge.enLecture ? PERIODE_PHOTO_MS : ATTENTE_PHOTO_MS) - (mur - dernierePhoto);
-  if (attente > 0) {
-    if (!reveil) reveil = setTimeout(() => { reveil = 0; planifier(); }, attente);
-    return;
+  if (photo && photo.instant === t) return;
+  if (photoDemandee) {
+    if (photoDemandee.instant === t || !photoUrgente) return;   // elle arrive, ou en lecture
+    photoDemandee.controle.abort();                              // saut : elle ne sert plus
+    photoDemandee = null;
   }
+  const intervalle = photoUrgente ? PERIODE_SAUT_MS : horloge.enLecture ? PERIODE_PHOTO_MS : 0;
+  const attente = intervalle - (mur - dernierePhoto);
+  if (attente > 0) { reveiller(attente); return; }
+  photoUrgente = false;
   dernierePhoto = mur;
-  const controle = new AbortController();
-  photoDemandee = controle;
+  const demande = { instant: t, controle: new AbortController() };
+  photoDemandee = demande;
   const gen = generation;
-  Promise.all(["bms", "temp", "vitesse"].map((s) => lignesAvant(s, t, controle.signal)))
-    .then(([bms, temp, vit]) => {
-      if (gen !== generation || photoDemandee !== controle) return;
+  api(`/api/instant?t=${Math.floor(t)}`, { signal: demande.controle.signal })
+    .then((evs) => {
+      if (gen !== generation || photoDemandee !== demande) return;
       photoDemandee = null;
-      const dernier = (l) => (l.length ? { ...l[l.length - 1] } : undefined);
-      photo = {
-        instant: t,
-        bms1: dernier(bms.filter((b) => b.id === 1)),
-        bms2: dernier(bms.filter((b) => b.id === 2)),
-        temp: dernier(temp),
-        vitesse: dernier(vit),
-      };
+      photo = { instant: t, evs: evs || {} };
       planifier();
     })
     .catch((e) => {
-      if (photoDemandee === controle) photoDemandee = null;
+      if (photoDemandee === demande) photoDemandee = null;
       if (e.name === "AbortError" || gen !== generation || erreurSession(e)) return;
-      dernierePhoto = performance.now() + ATTENTE_ERREUR_MS;   // pas avant 3 s
-      clearTimeout(reveil);
-      reveil = setTimeout(() => { reveil = 0; planifier(); }, ATTENTE_ERREUR_MS + PERIODE_PHOTO_MS);
+      dernierePhoto = performance.now() + ATTENTE_ERREUR_MS;   // pas de nouvel essai avant 3 s
+      reveiller(ATTENTE_ERREUR_MS + PERIODE_PHOTO_MS);
     });
 }
 
@@ -410,7 +374,7 @@ function etatA(t) {
     }
     const tsVit = tsAvant("vitesse.ms");
     if (tsVit !== null) {
-      const src = photo && photo.vitesse && photo.vitesse.src;
+      const src = photo && photo.evs.vitesse && photo.evs.vitesse.src;
       d.set("vitesse", { t: "vitesse", ts: tsVit, ms: val("vitesse.ms"), sigma: tenue("vitesse.sigma") ?? -1,
         src: src || "historique" });
     }
@@ -419,11 +383,13 @@ function etatA(t) {
       d.set("power", { t: "power", ts: tsPower, mv: val("power.mv"), ma: val("power.ma"), mw: val("power.mw") });
     }
   }
-  // photo : seulement si elle a ete prise pres de t ; son age est celui vu a sa prise
+  // photo : seulement si elle a ete prise pres de t ; son age est celui vu a sa prise.
+  // Elle complete la fenetre (BMS, sondes) et la remplace tant qu'elle n'est pas arrivee.
   if (photo && Math.abs(t - photo.instant) <= ECART_MS + 2 * vitesse * PERIODE_PHOTO_MS) {
-    for (const cle of ["bms1", "bms2", "temp"]) {
-      const ev = photo[cle];
-      if (ev) d.set(cle, { ...ev, t: cle === "temp" ? "temp" : "bms", ts: t - (photo.instant - ev.ts) });
+    for (const [cle, ev] of Object.entries(photo.evs)) {
+      if (!d.has(cle) && ev && typeof ev.ts === "number") {
+        d.set(cle, { ...ev, ts: t - (photo.instant - ev.ts) });
+      }
     }
   }
   return d;
@@ -524,6 +490,7 @@ function choisirVitesse(v) {
 function sauter(t) {
   if (!horloge) return;
   horloge.sauter(t, performance.now());
+  photoUrgente = true;
   planifier();
 }
 

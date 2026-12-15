@@ -17,7 +17,7 @@
 <ul id="ecarts"></ul>
 <p id="compte"></p>
 <script type="module">
-  import { Horloge, capMoyen, indice, interpoler, interpolerCap, ecartCap, VITESSES } from "../horloge.js";
+  import { Horloge, indice, interpoler, interpolerCap, ecartCap, VITESSES } from "../horloge.js";
 
   const ecarts = [];
   let n = 0;
@@ -69,9 +69,6 @@
   egal("cap serie vide", interpolerCap([], [], 5), null);
   egal("cap une seule mesure", interpolerCap([100], [42], 0), 42);
   egal("cap en centiemes (tour 36000)", interpolerCap([0, 1000], [35000, 1000], 500, Infinity, 36000), 0);
-  egal("cap moyen d'une tranche qui passe par le nord", capMoyen(1, 180, 359), 0);
-  egal("cap moyen d'une tranche ordinaire", capMoyen(80, 90, 100), 90);
-  egal("cap moyen en centiemes", capMoyen(100, 18000, 35900, 36000), 0);
 
   // horloge
   const h = new Horloge(10000, 70000, 0);

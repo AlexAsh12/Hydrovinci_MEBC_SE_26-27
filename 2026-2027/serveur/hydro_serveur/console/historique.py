@@ -6,6 +6,7 @@ par requete (ou par lot pour l'export), dans un fil a part, et la referment.
 import asyncio
 import csv
 import io
+import json
 import math
 import sqlite3
 from datetime import datetime
@@ -24,12 +25,32 @@ POINTS_DEFAUT = 1000
 CHAMPS_MAX = 20
 LOT_CSV = 2000          # lignes par lot de l'export
 NON_NUMERIQUES = base.LISTES | base.TEXTES
+IDS_BMS = (1, 2, 3, 4)  # batteries connues : "bms1." a "bms4."
+ANGLES = {"imu.cap": 36000, "gps.cap": 360}   # caps : moyenne circulaire ; valeur d'un tour
+INSTANT_MS = 10_000     # /api/instant : rien de plus vieux
+
+
+def _groupes() -> dict[str, tuple[str, int | None, tuple[str, ...]]]:
+    """Prefixe des champs -> (table, id de BMS ou None, colonnes numeriques). Les deux BMS
+    sont dans la meme table : chacun a son prefixe, "bms1", "bms2"..."""
+    groupes = {}
+    for sorte, cols in base.COLONNES.items():
+        numeriques = tuple(c for c in cols if c not in NON_NUMERIQUES)
+        if sorte == "bms":
+            for n in IDS_BMS:
+                groupes[f"bms{n}"] = ("bms", n, tuple(c for c in numeriques if c != "id"))
+        else:
+            groupes[sorte] = (sorte, None, numeriques)
+    return groupes
+
+
+GROUPES = _groupes()
 
 
 def champs() -> list[str]:
-    """Champs numeriques "sorte.colonne", tries."""
-    return sorted(f"{sorte}.{col}" for sorte, cols in base.COLONNES.items()
-                  for col in cols if col not in NON_NUMERIQUES)
+    """Champs numeriques "prefixe.colonne", tries."""
+    return sorted(f"{prefixe}.{col}" for prefixe, (_, _, cols) in GROUPES.items()
+                  for col in cols)
 
 
 def _borner(debut_ms: int, fin_ms: int, points: int) -> tuple[int, int, int]:
@@ -38,17 +59,34 @@ def _borner(debut_ms: int, fin_ms: int, points: int) -> tuple[int, int, int]:
 
 
 def _separer(champs_demandes: list[str]) -> dict[str, list[str]]:
-    """Champs regroupes par table ; ValueError si l'un n'est pas un champ numerique connu.
-    Les noms viennent de la liste blanche, ils sont donc sans danger dans le SQL."""
+    """Champs regroupes par prefixe ; ValueError si l'un n'est pas un champ numerique connu.
+    Les noms viennent de la liste blanche, ils sont donc sans danger dans le SQL (l'id d'un
+    BMS, lui, est passe en parametre)."""
     connus = set(champs())
-    par_table: dict[str, list[str]] = {}
+    par_prefixe: dict[str, list[str]] = {}
     for champ in champs_demandes:
         if champ not in connus:
             raise ValueError(f"champ inconnu : {champ}")
-        sorte, col = champ.split(".")
-        if col not in par_table.setdefault(sorte, []):
-            par_table[sorte].append(col)
-    return par_table
+        prefixe, col = champ.split(".")
+        if col not in par_prefixe.setdefault(prefixe, []):
+            par_prefixe[prefixe].append(col)
+    return par_prefixe
+
+
+def _trigo(conn) -> None:
+    """SIN et COS pour la moyenne des caps : fonctions de sqlite quand il les a (option de
+    compilation), sinon celles de Python."""
+    try:
+        conn.execute("SELECT SIN(0), COS(0)")
+    except sqlite3.OperationalError:
+        conn.create_function("SIN", 1, math.sin, deterministic=True)
+        conn.create_function("COS", 1, math.cos, deterministic=True)
+
+
+def _cap_moyen(sinus: float | None, cosinus: float | None, tour: int) -> float | None:
+    if sinus is None or cosinus is None:
+        return None
+    return math.atan2(sinus, cosinus) / (2 * math.pi) * tour % tour
 
 
 def series(conn, debut_ms: int, fin_ms: int, champs: list[str], points: int) -> dict:
@@ -56,30 +94,47 @@ def series(conn, debut_ms: int, fin_ms: int, champs: list[str], points: int) -> 
 
     Si aucun champ n'a plus de `points` mesures dans la periode : valeurs brutes (min = moy =
     max). Sinon regroupement SQL par tranches de `pas = ceil((fin - debut + 1) / points)` ms ;
-    le "ts" d'une tranche est son debut. Les valeurs NULL sont ignorees."""
+    le "ts" d'une tranche est son debut. Les valeurs NULL sont ignorees. Pour un cap
+    (ANGLES), "moy" est la moyenne circulaire (atan2 des moyennes des sinus et cosinus : une
+    tranche qui passe par le nord ne donne pas 180) ; "min" et "max" restent les valeurs
+    extremes enregistrees. "bmsN.x" ne lit que les lignes du BMS d'id N."""
     debut_ms, fin_ms, points = _borner(debut_ms, fin_ms, points)
     resultat = {}
-    for sorte, cols in _separer(champs).items():
+    for prefixe, cols in _separer(champs).items():
+        table, ident, _ = GROUPES[prefixe]
+        condition, params = "ts BETWEEN ? AND ?", [debut_ms, fin_ms]
+        if ident is not None:
+            condition += " AND id = ?"
+            params.append(ident)
         comptes = conn.execute(
             f"SELECT {', '.join(f'COALESCE(SUM({c} IS NOT NULL), 0)' for c in cols)} "
-            f"FROM {sorte} WHERE ts BETWEEN ? AND ?", (debut_ms, fin_ms)).fetchone()
+            f"FROM {table} WHERE {condition}", params).fetchone()
         brut = max(comptes) <= points
+        angles = {c: ANGLES[f"{prefixe}.{c}"] for c in cols if f"{prefixe}.{c}" in ANGLES}
+        rang = {c: k for k, c in enumerate(angles)}
         if brut:
             lignes = conn.execute(
-                f"SELECT ts, {', '.join(cols)} FROM {sorte} WHERE ts BETWEEN ? AND ? "
-                f"ORDER BY ts", (debut_ms, fin_ms))
+                f"SELECT ts, {', '.join(cols)} FROM {table} WHERE {condition} "
+                f"ORDER BY ts", params)
         else:
             pas = -(-(fin_ms - debut_ms + 1) // points)
             agregats = ", ".join(f"MIN({c}), AVG({c}), MAX({c})" for c in cols)
+            facteurs = []                          # 2 pi / tour, en parametres
+            if angles:
+                _trigo(conn)
+                for c, tour in angles.items():
+                    agregats += f", AVG(SIN({c} * ?)), AVG(COS({c} * ?))"
+                    facteurs += [2 * math.pi / tour] * 2
             lignes = conn.execute(
-                f"SELECT (ts - ?) / ? AS tranche, {agregats} FROM {sorte} "
-                f"WHERE ts BETWEEN ? AND ? GROUP BY tranche ORDER BY tranche",
-                (debut_ms, pas, debut_ms, fin_ms))
-        sortie = {f"{sorte}.{c}": {"ts": [], "min": [], "moy": [], "max": []} for c in cols}
+                f"SELECT (ts - ?) / ? AS tranche, {agregats} FROM {table} "
+                f"WHERE {condition} GROUP BY tranche ORDER BY tranche",
+                [debut_ms, pas, *facteurs, *params])
+        sortie = {f"{prefixe}.{c}": {"ts": [], "min": [], "moy": [], "max": []} for c in cols}
         for ligne in lignes:
             ts = ligne[0] if brut else debut_ms + ligne[0] * pas
+            trigo = 1 + 3 * len(cols)              # debut des moyennes de sinus et cosinus
             for i, c in enumerate(cols):
-                s = sortie[f"{sorte}.{c}"]
+                s = sortie[f"{prefixe}.{c}"]
                 if brut:
                     v = ligne[1 + i]
                     if v is None:
@@ -89,6 +144,9 @@ def series(conn, debut_ms: int, fin_ms: int, champs: list[str], points: int) -> 
                     mini, moy, maxi = ligne[1 + 3 * i: 4 + 3 * i]
                     if moy is None:
                         continue
+                    if c in angles:
+                        k = rang[c]
+                        moy = _cap_moyen(ligne[trigo + 2 * k], ligne[trigo + 2 * k + 1], angles[c])
                 s["ts"].append(ts)
                 s["min"].append(mini)
                 s["moy"].append(moy)
@@ -113,6 +171,36 @@ def trace(conn, debut_ms: int, fin_ms: int, points: int) -> dict:
     for ligne in lignes:
         for cle, v in zip(sortie, ligne):
             sortie[cle].append(v)
+    return sortie
+
+
+def _evenement(ligne, sorte: str, cols: tuple[str, ...]) -> dict:
+    """Ligne d'une table -> evenement du bateau (comme base.lire : NULL omis, listes lues)."""
+    ev = {"t": sorte, "ts": ligne["ts"]}
+    for c in cols:
+        v = ligne[c]
+        if v is not None:
+            ev[c] = json.loads(v) if c in base.LISTES else v
+    return ev
+
+
+def instant(conn, t_ms: int) -> dict:
+    """Etat du bateau a t : pour chaque sorte, la derniere ligne de ]t - 10 s, t] (bornes
+    comprises), au format et dans les unites des evenements du bateau. Cles : la sorte, et
+    "bms1", "bms2"... pour une ligne par batterie (ids de IDS_BMS)."""
+    sortie = {}
+    for sorte, cols in base.COLONNES.items():
+        idents = IDS_BMS if sorte == "bms" else (None,)
+        for ident in idents:
+            condition, params = "ts BETWEEN ? AND ?", [t_ms - INSTANT_MS, t_ms]
+            if ident is not None:
+                condition += " AND id = ?"
+                params.append(ident)
+            ligne = conn.execute(
+                f"SELECT ts, {', '.join(cols)} FROM {sorte} WHERE {condition} "
+                f"ORDER BY ts DESC, rowid DESC LIMIT 1", params).fetchone()
+            if ligne is not None:
+                sortie[sorte if ident is None else f"bms{ident}"] = _evenement(ligne, sorte, cols)
     return sortie
 
 
@@ -248,6 +336,14 @@ async def route_trace(request: Request) -> JSONResponse:
     return await _route_json(request, trace, debut, fin, points)
 
 
+async def route_instant(request: Request) -> JSONResponse:
+    try:
+        t = _entier(request, "t")
+    except Parametre as e:
+        return _erreur(400, str(e))
+    return await _route_json(request, instant, t)
+
+
 async def route_export(request: Request):
     cfg = request.app.state.cfg
     try:
@@ -281,5 +377,6 @@ routes = [
     Route("/api/champs", route_champs),
     Route("/api/series", route_series),
     Route("/api/trace", route_trace),
+    Route("/api/instant", route_instant),
     Route("/api/export.csv", route_export),
 ]

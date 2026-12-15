@@ -61,15 +61,6 @@ export function interpolerCap(ts, caps, t, ecartMax = Infinity, tour = 360) {
   return ((c % tour) + tour) % tour;
 }
 
-/* Cap moyen d'une tranche regroupee par le serveur, qui fait la moyenne des nombres :
- * une tranche qui passe par le nord a un min et un max a plus d'un demi-tour l'un de
- * l'autre, et une moyenne fausse (vers 180). On prend alors le milieu de l'arc qui passe
- * par le nord (approche, juste pour une tranche courte). */
-export function capMoyen(mini, moy, maxi, tour = 360) {
-  if (maxi - mini > tour / 2) return ((mini + maxi) / 2 + tour / 2) % tour;
-  return moy;
-}
-
 /*
  * Horloge du rejeu sur [debut, fin] (ms de l'historique). `mur` est l'heure murale en ms
  * (performance.now() dans la page) : passee en argument, l'horloge se verifie sans attendre.

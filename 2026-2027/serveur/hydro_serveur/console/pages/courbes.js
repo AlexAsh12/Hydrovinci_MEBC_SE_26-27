@@ -24,8 +24,8 @@ function tempMax(m) {
 }
 
 /* serie : champ de l'historique ("sorte.colonne" de /api/champs) et f, son facteur vers
- * l'unite affichee ; absent quand l'historique ne sait pas le rendre (les deux BMS sont
- * dans la meme table, les temperatures sont des listes). */
+ * l'unite affichee ; absent quand l'historique ne sait pas le rendre (les temperatures
+ * sont des listes). */
 export const CHAMPS = [
   { cle: "vitesse", nom: "Vitesse (nd)", t: "vitesse", val: (m) => (m.src === "aucune" ? null : m.ms * NOEUDS),
     serie: "vitesse.ms", f: NOEUDS },
@@ -37,8 +37,10 @@ export const CHAMPS = [
   { cle: "tension", nom: "Tension (V)", t: "power", val: (m) => m.mv / 1000, serie: "power.mv", f: 0.001 },
   { cle: "courant", nom: "Courant (A)", t: "power", val: (m) => m.ma / 1000, serie: "power.ma", f: 0.001 },
   { cle: "puissance", nom: "Puissance (W)", t: "power", val: (m) => m.mw / 1000, serie: "power.mw", f: 0.001 },
-  { cle: "soc1", nom: "Charge BMS 1 (%)", t: "bms", id: 1, val: (m) => (m.ok ? m.soc / 10 : null) },
-  { cle: "soc2", nom: "Charge BMS 2 (%)", t: "bms", id: 2, val: (m) => (m.ok ? m.soc / 10 : null) },
+  { cle: "soc1", nom: "Charge BMS 1 (%)", t: "bms", id: 1, val: (m) => (m.ok ? m.soc / 10 : null),
+    serie: "bms1.soc", f: 0.1 },
+  { cle: "soc2", nom: "Charge BMS 2 (%)", t: "bms", id: 2, val: (m) => (m.ok ? m.soc / 10 : null),
+    serie: "bms2.soc", f: 0.1 },
   { cle: "temp_max", nom: "Température la plus haute (°C)", t: "temp", val: tempMax },
   { cle: "acc_avant", nom: "Accélération avant (m/s²)", t: "mouv", val: (m) => m.acc_avant / 100,
     serie: "mouv.acc_avant", f: 0.01 },
@@ -49,18 +51,21 @@ export const CHAMPS = [
 ];
 const PAR_CLE = new Map(CHAMPS.map((c) => [c.cle, c]));
 
-/* Champs de l'historique : ceux du direct, quelques autres aux unites connues ; tout autre
- * champ de /api/champs est montre tel qu'enregistre ("brut"). */
+/* Champs de l'historique : ceux du direct, quelques autres aux unites connues (BMS : une
+ * serie par batterie, "bms1.", "bms2."...) ; tout autre champ de /api/champs est montre
+ * tel qu'enregistre ("brut"). */
 const UNITES_HISTOIRE = new Map([
+  ...[1, 2, 3, 4].flatMap((n) => [
+    [`bms${n}.soc`, { nom: `Charge BMS ${n} (%)`, f: 0.1 }],
+    [`bms${n}.tension`, { nom: `Tension BMS ${n} (V)`, f: 0.01 }],
+    [`bms${n}.courant`, { nom: `Courant BMS ${n} (A)`, f: 0.01 }],
+  ]),
   ...CHAMPS.filter((c) => c.serie).map((c) => [c.serie, { nom: c.nom, f: c.f }]),
   ["gps.cap", { nom: "Route GPS (°)", f: 1 }],
   ["gps.alt", { nom: "Altitude GPS (m)", f: 1 }],
   ["imu.incertitude", { nom: "Incertitude du cap (°)", f: 0.01 }],
   ["vitesse.sigma", { nom: "Incertitude de la vitesse (nd)", f: NOEUDS }],
   ["mouv.acc_vertical", { nom: "Accélération verticale (m/s²)", f: 0.01 }],
-  ["bms.soc", { nom: "Charge, BMS 1 et 2 mêlés (%)", f: 0.1 }],
-  ["bms.tension", { nom: "Tension, BMS 1 et 2 mêlés (V)", f: 0.01 }],
-  ["bms.courant", { nom: "Courant, BMS 1 et 2 mêlés (A)", f: 0.01 }],
 ]);
 export function uniteHistoire(champ) {
   return UNITES_HISTOIRE.get(champ) || { nom: champ + " (brut)", f: 1 };
@@ -466,7 +471,16 @@ export function creerCourbesHistorique(conteneur, { surSaut }) {
     champs(liste) {
       if (!Array.isArray(liste) || !liste.length) return;
       connus = liste;
-      for (const p of panneaux) remplirChoix(p.choix, p.champ);
+      let change = false;
+      for (const p of panneaux) {
+        if (!connus.includes(p.champ)) {   // choix garde d'une version d'avant ("bms.soc")
+          p.champ = connus.find((c) => !panneaux.some((q) => q.champ === c)) || connus[0];
+          p.construire();
+          change = true;
+        }
+        remplirChoix(p.choix, p.champ);
+      }
+      if (change) { enregistrer(); charger(); }
     },
     periode(debut, fin) {
       periode = { debut, fin };

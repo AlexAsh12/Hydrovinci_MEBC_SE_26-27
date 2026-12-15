@@ -1,5 +1,6 @@
 import csv
 import io
+import math
 from datetime import datetime, timedelta
 
 import pytest
@@ -205,3 +206,127 @@ def test_base_indisponible(tmp_path):
             r = c.get(chemin, params={**p, **extra})
             assert r.status_code == 503
             assert r.json() == {"erreur": "base indisponible, reessayer"}
+
+
+# --- R16 : batteries separees, etat a l'instant, moyenne des caps ------------------------
+
+def _bms(n, pas=100):
+    """Deux BMS au meme instant, charges differentes."""
+    ev = []
+    for i in range(n):
+        ev.append({"ts": T0 + i * pas, "t": "bms", "id": 1, "ok": 1, "soc": 900, "tension": 4800})
+        ev.append({"ts": T0 + i * pas, "t": "bms", "id": 2, "ok": 1, "soc": 800, "tension": 4700})
+    return ev
+
+
+def test_champs_bms_par_batterie():
+    cs = historique.champs()
+    assert "bms1.soc" in cs and "bms2.soc" in cs and "bms4.tension" in cs
+    assert not any(c.startswith("bms.") for c in cs)
+    assert "bms1.id" not in cs and "bms1.cellules" not in cs and "bms5.soc" not in cs
+
+
+def test_series_bms_par_batterie(tmp_path, _base):
+    conn = _base(tmp_path, _bms(1000))
+    fin = T0 + 100_000
+    brut = historique.series(conn, T0, fin, ["bms1.soc", "bms2.soc", "bms2.tension"], 5000)
+    assert len(brut["bms1.soc"]["ts"]) == len(brut["bms2.soc"]["ts"]) == 1000
+    assert set(brut["bms1.soc"]["moy"]) == {900} and set(brut["bms2.soc"]["moy"]) == {800}
+    assert set(brut["bms2.tension"]["moy"]) == {4700}
+    groupe = historique.series(conn, T0, fin, ["bms1.soc", "bms2.soc"], 10)
+    for champ, soc in (("bms1.soc", 900), ("bms2.soc", 800)):
+        s = groupe[champ]
+        assert 0 < len(s["ts"]) <= 10
+        assert set(s["min"]) == set(s["moy"]) == set(s["max"]) == {soc}
+    for mauvais in (["bms.soc"], ["bms5.soc"], ["bms0.soc"], ["bms01.soc"], ["bms1.id"],
+                    ["bms1.cellules"], ["bms1 OR 1=1.soc"]):
+        with pytest.raises(ValueError):
+            historique.series(conn, T0, fin, mauvais, 10)
+
+
+def test_series_cap_moyenne_circulaire(tmp_path, _base):
+    # tranche 0 : caps de 355,00 a 4,90 deg (passe par le nord) ; tranche 1 : 90 deg
+    imu = [{"ts": T0 + i * 10, "t": "imu", "cap": (35500 + i * 10) % 36000 if i < 100 else 9000}
+           for i in range(200)]
+    gps = [{"ts": T0 + i * 10, "t": "gps", "fix": 1, "lat": 43.0, "lon": 7.0,
+            "cap": float((350 + i) % 360) if i < 20 else 90.0} for i in range(200)]
+    conn = _base(tmp_path, imu + gps)
+    r = historique.series(conn, T0, T0 + 1999, ["imu.cap", "gps.cap"], 2)   # tranches de 1 s
+    assert r["imu.cap"]["ts"] == [T0, T0 + 1000]
+    assert r["imu.cap"]["moy"][0] == pytest.approx(35995)     # moyenne de -500..490 : -5
+    assert r["imu.cap"]["moy"][1] == pytest.approx(9000)
+    assert r["imu.cap"]["min"][0] == 0 and r["imu.cap"]["max"][0] == 35990
+    caps = [(350 + i) % 360 for i in range(20)] + [90] * 80    # tranche 0 du gps
+    sin = sum(math.sin(math.radians(c)) for c in caps) / 100
+    cos = sum(math.cos(math.radians(c)) for c in caps) / 100
+    assert r["gps.cap"]["moy"][0] == pytest.approx(math.degrees(math.atan2(sin, cos)) % 360)
+    assert r["gps.cap"]["moy"][1] == pytest.approx(90)
+    brut = historique.series(conn, T0, T0 + 1999, ["imu.cap"], 5000)["imu.cap"]
+    assert brut["moy"][:3] == [35500, 35510, 35520]           # mode brut : valeurs telles quelles
+
+
+def test_instant(tmp_path, _base):
+    sondes = [{"rom": "28A", "c": 3100, "nom": "Batterie 1"}, {"rom": "28B", "c": 4200}]
+    ev = _imus(21) + [
+        {"ts": T0 + 2000, "t": "gps", "fix": 1, "lat": 43.0, "lon": 7.0},       # trop vieux
+        {"ts": T0 + 12_000, "t": "bms", "id": 1, "ok": 1, "soc": 900, "temps": [281, 275]},
+        {"ts": T0 + 14_000, "t": "bms", "id": 1, "ok": 1, "soc": 890, "temps": [282, 276]},
+        {"ts": T0 + 13_000, "t": "bms", "id": 2, "ok": 1, "soc": 800},
+        {"ts": T0 + 11_000, "t": "temp", "sondes": sondes},
+        {"ts": T0 + 15_001, "t": "power", "mv": 47000, "ma": 1000, "mw": 47000},  # apres t
+        {"ts": T0 + 10_000, "t": "vitesse", "src": "gps+imu", "ms": 4.5, "sigma": 0.1},
+    ]
+    conn = _base(tmp_path, ev)
+    r = historique.instant(conn, T0 + 15_000)
+    assert set(r) == {"imu", "bms1", "bms2", "temp", "vitesse"}
+    assert r["imu"] == {"t": "imu", "ts": T0 + 15_000, "roulis": 15.0, "tangage": -15.0}
+    assert r["bms1"] == {"t": "bms", "ts": T0 + 14_000, "id": 1, "ok": 1, "soc": 890,
+                         "temps": [282, 276]}
+    assert r["bms2"]["soc"] == 800 and r["bms2"]["id"] == 2
+    assert r["temp"] == {"t": "temp", "ts": T0 + 11_000, "sondes": sondes}
+    assert r["vitesse"]["src"] == "gps+imu" and r["vitesse"]["ms"] == 4.5   # pile 10 s avant
+    # rien de plus vieux que 10 s : bms1 (14 s) pile a 10 s garde, bms2 (13 s) ecarte
+    plus_tard = historique.instant(conn, T0 + 24_000)
+    assert plus_tard.keys() == {"imu", "bms1", "power"}
+    assert plus_tard["imu"]["ts"] == T0 + 20_000
+    assert historique.instant(conn, T0 + 24_001).keys() == {"imu", "power"}
+    assert historique.instant(conn, T0 - 1) == {}
+
+
+def test_route_instant(tmp_path):
+    _remplir(tmp_path, _imus(5))
+    with _client(tmp_path) as c:
+        r = c.get("/api/instant", params={"t": T0 + 3500})
+        assert r.status_code == 200
+        assert r.json() == {"imu": {"t": "imu", "ts": T0 + 3000, "roulis": 3.0, "tangage": -3.0}}
+        for p in ({}, {"t": "x"}, {"t": "1.5"}, {"t": ""}):
+            assert c.get("/api/instant", params=p).status_code == 400
+        assert c.get("/api/series", params={"debut": T0, "fin": T0 + 5000,
+                                            "champs": "bms.soc"}).status_code == 400
+        assert c.get("/api/series", params={"debut": T0, "fin": T0 + 5000,
+                                            "champs": "bms1.soc,bms2.soc"}).status_code == 200
+        del c.headers["Authorization"]
+        assert c.get("/api/instant", params={"t": T0}).status_code == 401
+
+
+def test_instant_base_indisponible(tmp_path):
+    with _client(tmp_path) as c:         # pas de complet.db
+        r = c.get("/api/instant", params={"t": T0})
+        assert r.status_code == 503 and r.json() == {"erreur": "base indisponible, reessayer"}
+
+
+def test_trigo_de_secours():
+    """sqlite compile sans fonctions mathematiques : SIN et COS viennent de Python."""
+    class SansMaths:
+        def __init__(self):
+            self.ajoutees = {}
+
+        def execute(self, sql):
+            raise historique.sqlite3.OperationalError("no such function: SIN")
+
+        def create_function(self, nom, n, f, deterministic=False):
+            self.ajoutees[nom] = (n, f, deterministic)
+
+    conn = SansMaths()
+    historique._trigo(conn)
+    assert conn.ajoutees == {"SIN": (1, math.sin, True), "COS": (1, math.cos, True)}
