@@ -21,9 +21,11 @@ const STATUTS = {
 const vie = cycle();
 let racine = null;
 let envoiEnCours = false;
+let envoi = null;             // AbortController de l'envoi en cours (independant de la section)
+let sectionOuverte = false;
 let ligneEnDatation = null;   // id du fichier dont le formulaire de datation est ouvert
 let fichiers = [];
-let lignesActives = [];       // lignes de l'envoi en cours, { barre, etat, fini }
+let lignesActives = [];       // lignes du dernier envoi, { barre, etat, fini }
 
 function creer() {
   racine = document.getElementById("contenu-imports");
@@ -32,7 +34,7 @@ function creer() {
     el("div", { classe: "panneau" },
       el("h2", { texte: "Envoyer des fichiers de la boîte noire" }),
       el("p", { classe: "doux", texte: "Fichiers boite_NNNNNN_….jsonl ou .jsonl.gz, 500 Mo au plus chacun, envoyés l'un après l'autre. "
-        + "Rester sur cette page pendant l'envoi : changer de section l'interrompt." }),
+        + "Un envoi continue si l'on change de section ; fermer ou recharger la page l'interrompt." }),
       el("form", { id: "formulaire-import", classe: "ligne" },
         champ,
         el("button", { type: "submit", classe: "principal", id: "bouton-envoyer-import", texte: "Envoyer" })),
@@ -46,6 +48,7 @@ function creer() {
         el("table", { id: "table-fichiers", hidden: true },
           el("thead", {}, el("tr", {}, ...["N°", "Nom", "Début", "Fin", "Date", "Actions"].map((t) => el("th", { texte: t })))),
           el("tbody", { id: "corps-fichiers" })))));
+  window.addEventListener("jeton-oublie", jetonPerdu);
   document.getElementById("formulaire-import").addEventListener("submit", (ev) => {
     ev.preventDefault();
     const choisis = [...champ.files];
@@ -68,23 +71,42 @@ function ligneEnvoi(fichier) {
 async function envoyerTous(choisis) {
   if (envoiEnCours) return;
   envoiEnCours = true;
-  const g = vie.generation;
+  envoi = new AbortController();
+  window.addEventListener("beforeunload", avertir);
   document.getElementById("bouton-envoyer-import").disabled = true;
   vider(document.getElementById("liste-envois"));
   const lignes = lignesActives = choisis.map(ligneEnvoi);
   for (let i = 0; i < choisis.length; i++) {
-    if (!vie.actuel(g)) break;
-    await envoyerUn(choisis[i], lignes[i], g);
+    if (envoi.signal.aborted) break;
+    await envoyerUn(choisis[i], lignes[i], envoi.signal);
     lignes[i].fini = true;
   }
-  if (vie.actuel(g)) {
-    envoiEnCours = false;
-    document.getElementById("bouton-envoyer-import").disabled = false;
-    chargerFichiers();
+  // un envoi coupe (jeton perdu) laisse les lignes restantes marquees "interrompu"
+  for (const l of lignes) {
+    if (l.fini) continue;
+    l.barre.hidden = true;
+    dire(l.etat, "interrompu : à renvoyer", true);
+    l.fini = true;
   }
+  envoiEnCours = false;
+  envoi = null;
+  window.removeEventListener("beforeunload", avertir);
+  document.getElementById("bouton-envoyer-import").disabled = false;
+  if (sectionOuverte) chargerFichiers();
 }
 
-async function envoyerUn(fichier, { barre, etat }, g) {
+/* fermer ou recharger la page coupe l'envoi : on previent */
+function avertir(ev) {
+  ev.preventDefault();
+  ev.returnValue = "";
+}
+
+/* jeton perdu (deconnexion, 401) : plus rien ne peut etre envoye */
+function jetonPerdu() {
+  if (envoi) envoi.abort();
+}
+
+async function envoyerUn(fichier, { barre, etat }, signal) {
   if (!NOM_VALIDE.test(fichier.name)) {
     dire(etat, "refusé : nom invalide (boite_NNNNNN_….jsonl ou .jsonl.gz attendu)", true);
     return;
@@ -95,22 +117,18 @@ async function envoyerUn(fichier, { barre, etat }, g) {
   dire(etat, "envoi… 0 %");
   try {
     const r = await televerser("/api/imports/" + encodeURIComponent(fichier.name), fichier, {
-      signal: vie.signal,
+      signal,
       surProgres: (envoye, total) => {
-        if (!vie.actuel(g)) return;
         const pct = total ? Math.min(100, Math.floor((envoye / total) * 100)) : 0;
         barre.value = pct;
-        dire(etat, `envoi… ${pct} %`);
-        if (envoye >= total) dire(etat, "import en cours côté serveur…");
+        dire(etat, envoye >= total ? "import en cours côté serveur…" : `envoi… ${pct} %`);
       },
     });
-    if (!vie.actuel(g)) return;
     barre.hidden = true;
     resultatEnvoi(fichier, etat, r);
   } catch (e) {
-    if (!vie.actuel(g) || erreurSession(e)) return;
     barre.hidden = true;
-    dire(etat, e.name === "AbortError" ? "interrompu" : "échec : " + messageErreur(e), true);
+    dire(etat, e.name === "AbortError" ? "interrompu (session perdue) : à renvoyer" : "échec : " + messageErreur(e), true);
   }
 }
 
@@ -201,18 +219,12 @@ function ligneDatation(f) {
 export function demarrerImports() {
   if (!racine) creer();
   arreterImports();
-  envoiEnCours = false;
-  const b = document.getElementById("bouton-envoyer-import");
-  if (b) b.disabled = false;
-  chargerFichiers();
+  sectionOuverte = true;
+  chargerFichiers();   // un envoi en cours reste affiche, avec sa progression
 }
 
+/* Quitter la section coupe la lecture des archives, pas les envois. */
 export function arreterImports() {
-  vie.arreter();   // coupe aussi un envoi en cours : le serveur efface le fichier partiel
-  for (const l of lignesActives) {
-    if (l.fini) continue;
-    l.barre.hidden = true;
-    dire(l.etat, "interrompu (section quittée) : à renvoyer", true);
-    l.fini = true;
-  }
+  sectionOuverte = false;
+  vie.arreter();
 }

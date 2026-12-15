@@ -25,7 +25,11 @@ export function lireJetonAdresse() {
 
 export function jeton() { return sessionStorage.getItem(CLE_JETON); }
 export function garderJeton(valeur) { sessionStorage.setItem(CLE_JETON, valeur); }
-export function oublierJeton() { sessionStorage.removeItem(CLE_JETON); }
+/* prevenu par "jeton-oublie" (deconnexion ou 401) : les envois en cours s'arretent */
+export function oublierJeton() {
+  sessionStorage.removeItem(CLE_JETON);
+  window.dispatchEvent(new Event("jeton-oublie"));
+}
 
 function sessionPerdue() {
   oublierJeton();
