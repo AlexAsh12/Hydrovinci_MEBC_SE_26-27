@@ -2,7 +2,116 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Hydrovinci - console</title>
+<link rel="stylesheet" href="lib/maplibre-gl.css">
+<link rel="stylesheet" href="lib/uPlot.min.css">
+<link rel="stylesheet" href="console.css">
+<script src="lib/uPlot.iife.min.js"></script>
 </head>
-<body></body>
+<body>
+
+<main id="ecran-connexion" class="connexion" hidden>
+  <h1>Hydrovinci · console d'équipe</h1>
+  <p id="connexion-message" class="message-connexion" role="status"></p>
+  <div id="connexion-choix" class="pile">
+    <button id="bouton-passkey" class="principal" type="button">Se connecter avec une passkey</button>
+    <button id="bouton-code" type="button">J'ai un code d'invitation</button>
+  </div>
+  <form id="formulaire-code" class="pile" hidden>
+    <label for="champ-code">Code d'invitation</label>
+    <input id="champ-code" name="code" autocomplete="one-time-code" autocapitalize="characters"
+           spellcheck="false" placeholder="XXXXX-XXXXX-XXXXX" required>
+    <button class="principal" type="submit">Créer ma passkey</button>
+    <button id="bouton-retour" type="button">Retour</button>
+  </form>
+</main>
+
+<div id="console" hidden>
+  <header class="entete">
+    <span class="marque">Hydrovinci</span>
+    <nav class="onglets" aria-label="Vues">
+      <button type="button" class="onglet actif" data-vue="direct">Direct</button>
+    </nav>
+    <button id="bouton-deconnexion" type="button" class="discret">Se déconnecter</button>
+  </header>
+
+  <section id="vue-direct" class="vue">
+    <div id="liaison" class="bandeau" role="status">
+      <span id="etat-console" class="pastille">Console : connexion…</span>
+      <span id="etat-bateau" class="pastille">Bateau : —</span>
+      <span id="etat-age" class="pastille discret">—</span>
+      <span id="etat-reseau" class="pastille">Internet : —</span>
+      <span id="etat-sim" class="pastille">4G : —</span>
+    </div>
+    <div id="alerte" class="alerte" role="alert" hidden></div>
+
+    <div class="interrupteurs">
+      <div class="interrupteur">
+        <button id="bascule-direct" type="button" role="switch" aria-checked="false"
+                class="bascule" aria-labelledby="titre-direct"><span></span></button>
+        <div>
+          <strong id="titre-direct">Direct public</strong>
+          <small id="texte-direct">éteint : rien n'est montré sur le site public</small>
+        </div>
+      </div>
+      <div class="interrupteur">
+        <button id="bascule-suivi" type="button" role="switch" aria-checked="false"
+                class="bascule" aria-labelledby="titre-suivi"><span></span></button>
+        <div>
+          <strong id="titre-suivi">Suivi permanent</strong>
+          <small id="texte-suivi">garde la liaison ouverte même en 4G : consomme des données mobiles</small>
+        </div>
+      </div>
+      <p id="etat-commandes" class="etat-commande" role="status"></p>
+    </div>
+
+    <div class="grille-direct">
+      <div class="panneau panneau-carte">
+        <div id="carte" class="carte"></div>
+      </div>
+      <div id="instruments" class="panneau instruments"></div>
+      <div id="courbes" class="panneau courbes"></div>
+      <div class="panneau pilote">
+        <h2>Message au pilote</h2>
+        <form id="formulaire-message">
+          <textarea id="texte-message" rows="2" maxlength="600"
+                    placeholder="Texte affiché sur l'écran du bateau"></textarea>
+          <div class="ligne">
+            <span id="compteur-message" class="compteur">0 / 300 octets</span>
+            <button id="envoyer-message" class="principal" type="submit" disabled>Envoyer</button>
+          </div>
+          <div id="messages-prets" class="prets"></div>
+          <p id="etat-message" class="etat-commande" role="status"></p>
+        </form>
+        <h2>Priorité Internet du bateau</h2>
+        <div id="choix-reseau" class="choix" role="group" aria-label="Priorité Internet">
+          <button type="button" data-priorite="wifi">Wi-Fi</button>
+          <button type="button" data-priorite="4g">4G</button>
+        </div>
+        <p id="etat-priorite" class="etat-commande" role="status"></p>
+      </div>
+    </div>
+  </section>
+</div>
+
+<dialog id="confirmer-direct">
+  <form method="dialog">
+    <h2>Allumer le Direct public ?</h2>
+    <p>La position du bateau, sa trace, sa vitesse, son cap, son assiette et la température
+       des batteries deviennent visibles par tout le monde sur le site public, jusqu'à ce que
+       le Direct soit éteint.</p>
+    <div class="ligne">
+      <button value="non" type="submit">Annuler</button>
+      <button value="oui" type="submit" class="principal danger">Allumer le Direct public</button>
+    </div>
+  </form>
+</dialog>
+
+<script type="module">
+  import { lancer } from "./connexion.js";
+  import { demarrerDirect, arreterDirect } from "./direct.js";
+  lancer({ ouverte: demarrerDirect, perdue: arreterDirect });
+</script>
+</body>
 </html>

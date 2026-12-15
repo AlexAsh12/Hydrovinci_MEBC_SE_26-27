@@ -10,7 +10,9 @@ from starlette.middleware import Middleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response
-from starlette.routing import Route
+from starlette.routing import Mount, Route
+from starlette.staticfiles import StaticFiles
+from starlette.types import Scope
 
 from ..collecteur import maintenant_ms
 from ..config import Config, ConfigConsole
@@ -19,14 +21,40 @@ from .acces import Acces, exiger_session, verifier_origine
 from .direct import Direct, route_direct
 
 PAGES = Path(__file__).parent / "pages"
+# Types fixes : ceux du systeme varient (registre Windows) et .mjs/.pbf y manquent souvent
+TYPES = {
+    ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
+    ".mjs": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
+    ".json": "application/json", ".png": "image/png", ".svg": "image/svg+xml",
+    ".pbf": "application/x-protobuf", ".txt": "text/plain; charset=utf-8",
+    ".md": "text/plain; charset=utf-8",
+}
+SANS_CACHE = {".html", ".js", ".mjs", ".css"}   # une mise a jour se voit tout de suite
+
+
+def _entetes_page(chemin: Path, response: Response) -> Response:
+    suffixe = chemin.suffix.lower()
+    if response.status_code != 304:        # une reponse 304 n'a pas de corps, donc pas de type
+        response.headers["content-type"] = TYPES.get(suffixe, "application/octet-stream")
+    if suffixe in SANS_CACHE:
+        response.headers["cache-control"] = "no-cache"
+    return response
+
+
+class Pages(StaticFiles):
+    """Fichiers fixes de pages/ (code, pas donnees : sans session, R13)."""
+
+    def file_response(self, full_path, stat_result, scope: Scope, status_code: int = 200):
+        return _entetes_page(Path(full_path),
+                             super().file_response(full_path, stat_result, scope, status_code))
 
 
 async def ping(request: Request) -> JSONResponse:
     return JSONResponse({"ok": True})
 
 
-async def index(request: Request) -> FileResponse:
-    return FileResponse(PAGES / "index.html", media_type="text/html")
+async def index(request: Request) -> Response:
+    return _entetes_page(PAGES / "index.html", FileResponse(PAGES / "index.html"))
 
 
 async def carte(request: Request) -> FileResponse | Response:
@@ -76,6 +104,8 @@ def creer_app(cfg: Config, cfgc: ConfigConsole, *,
         *imports.routes,
         *sante.routes,
         *acces.routes,
+        # en dernier : ne masque aucune route ; /api/ reste a la garde de session
+        Mount("/", Pages(directory=PAGES)),
     ]
     # Les gardes s'appliquent a toutes les routes, y compris celles ajoutees ensuite
     app = Starlette(

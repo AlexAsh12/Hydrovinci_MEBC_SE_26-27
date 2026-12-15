@@ -29,3 +29,44 @@ def test_page_servie(tmp_path):
         r = c.get("/")
         assert r.status_code == 200
         assert r.headers["content-type"].startswith("text/html")
+
+
+def test_pages_fixes(tmp_path):
+    """R13 : pages/ servi hors /api, sans session, types explicites, sans cache."""
+    with TestClient(_app(tmp_path), base_url="http://localhost") as c:
+        r = c.get("/lib/maplibre-gl.mjs")
+        assert r.status_code == 200
+        assert r.headers["content-type"].startswith("text/javascript")
+        assert r.headers["cache-control"] == "no-cache"
+        r = c.get("/lib/fonts/Noto%20Sans%20Regular/0-255.pbf")
+        assert r.status_code == 200
+        assert r.headers["content-type"] == "application/x-protobuf"
+        r = c.get("/lib/sprites/light@2x.png")
+        assert r.status_code == 200 and r.headers["content-type"] == "image/png"
+        r = c.get("/lib/sprites/light.json")
+        assert r.status_code == 200 and r.headers["content-type"].startswith("application/json")
+        for nom in ("api.js", "carte.js", "connexion.js", "courbes.js", "direct.js",
+                    "instruments.js"):
+            r = c.get("/" + nom)
+            assert r.status_code == 200, nom
+            assert r.headers["content-type"].startswith("text/javascript")
+            assert r.headers["cache-control"] == "no-cache"
+        r = c.get("/console.css")
+        assert r.headers["content-type"].startswith("text/css")
+        assert r.headers["cache-control"] == "no-cache"
+        r = c.get("/index.html")
+        assert r.headers["content-type"].startswith("text/html")
+        assert r.headers["cache-control"] == "no-cache"
+        assert c.get("/").headers["cache-control"] == "no-cache"
+
+
+def test_pages_chemin(tmp_path):
+    """Aucun chemin ne sort de pages/ ; les routes /api et /carte gardent la main."""
+    with TestClient(_app(tmp_path), base_url="http://localhost") as c:
+        for url in ("/..%2Fapp.py", "/%2e%2e/app.py", "/lib/..%2F..%2Fapp.py",
+                    "/..%5Capp.py", "/lib/%2e%2e/%2e%2e/acces.py", "/absent.js"):
+            assert c.get(url).status_code == 404, url
+        assert c.get("/api/etat").status_code == 401
+        assert c.get("/api/inconnue").status_code == 401   # pas de page servie sous /api
+        assert c.get("/carte/monde.pmtiles").status_code == 404
+        assert c.post("/index.html", headers={"Origin": "http://localhost:8081"}).status_code == 405
