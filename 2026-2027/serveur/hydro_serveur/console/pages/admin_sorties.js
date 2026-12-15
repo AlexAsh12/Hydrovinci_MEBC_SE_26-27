@@ -123,13 +123,14 @@ function ligneEdition(s) {
     if (nomNet !== s.nom) corps.nom = nomNet;
     // une borne n'est envoyee que si la personne l'a changee (le champ n'a pas les millisecondes)
     const bornes = [];
-    if (debut.value !== departOrigine) {
+    // valeurs comparees une fois lues : le navigateur ecrit "10:00" pour "10:00:00"
+    if (depuisChamp(debut.value) !== depuisChamp(departOrigine)) {
       const ms = depuisChamp(debut.value);
       if (ms === null) { dire(message, "Début invalide.", true); return; }
       corps.debut_ms = ms;
       bornes.push("début");
     }
-    if (fin.value !== finOrigine) {
+    if (depuisChamp(fin.value) !== depuisChamp(finOrigine)) {
       const ms = depuisChamp(fin.value);
       if (ms === null) { dire(message, "Fin invalide.", true); return; }
       corps.fin_ms = ms;

@@ -93,13 +93,14 @@ async function inviter(nom, champ) {
   if (!nom) return;
   const g = vie.generation;
   try {
-    const r = await api("/api/membres/invitation", { corps: { nom }, signal: vie.signal });
-    if (!vie.actuel(g)) return;
+    // pas de signal de section : une fois la demande partie, le serveur cree l'invitation
+    // et le code doit etre montre meme si l'on a quitte la section entre-temps
+    const r = await api("/api/membres/invitation", { corps: { nom } });
     champ.value = "";
-    dire(etat(), `Invitation créée pour ${nom}.`);
+    if (vie.actuel(g)) dire(etat(), `Invitation créée pour ${nom}.`);
     montrerCode(nom, r.code);
   } catch (e) {
-    if (e.name === "AbortError" || !vie.actuel(g) || erreurSession(e)) return;
+    if (!vie.actuel(g) || erreurSession(e)) return;
     dire(etat(), "Échec : " + texteErreur(e), true);
   }
 }

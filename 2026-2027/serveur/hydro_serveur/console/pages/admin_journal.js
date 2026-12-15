@@ -15,13 +15,13 @@ function creer() {
   racine = document.getElementById("contenu-journal");
   const taille = el("select", { id: "taille-journal", "aria-label": "Lignes par page" },
     ...[25, 50, 100, 200, 500].map((n) => el("option", { value: String(n), texte: n + " par page", selected: n === tailleDePage })));
-  taille.addEventListener("change", () => { tailleDePage = Number(taille.value); curseurs = [null]; charger(); });
+  taille.addEventListener("change", () => { tailleDePage = Number(taille.value); charger([null]); });
   racine.append(
     el("div", { classe: "ligne" },
       el("div", { classe: "ligne" }, taille,
-        el("button", { type: "button", texte: "Actualiser", surClic: () => { curseurs = [null]; charger(); } })),
+        el("button", { type: "button", texte: "Actualiser", surClic: () => charger([null]) })),
       el("div", { classe: "ligne" },
-        el("button", { type: "button", id: "journal-recent", texte: "← Plus récent", surClic: () => { curseurs.pop(); charger(); } }),
+        el("button", { type: "button", id: "journal-recent", texte: "← Plus récent", surClic: () => charger(curseurs.slice(0, -1)) }),
         el("span", { id: "page-journal", classe: "doux" }),
         el("button", { type: "button", id: "journal-ancien", texte: "Plus ancien →", surClic: plusAncien }))),
     el("p", { id: "etat-journal", classe: "etat-commande", role: "status" }),
@@ -35,18 +35,26 @@ let lignesPage = [];
 
 function plusAncien() {
   if (!lignesPage.length) return;
-  curseurs.push(lignesPage[lignesPage.length - 1].id);
-  charger();
+  charger([...curseurs, lignesPage[lignesPage.length - 1].id]);
 }
 
-async function charger() {
+function boutons(actif) {
+  document.getElementById("journal-recent").disabled = !actif || curseurs.length <= 1;
+  document.getElementById("journal-ancien").disabled = !actif || derniere;
+}
+
+/* `cible` : la pile de curseurs a adopter ; elle ne remplace `curseurs` qu'apres la reponse
+ * (un echec laisse la page affichee et son curseur) */
+async function charger(cible = curseurs) {
   const g = vie.generation;
   const etat = document.getElementById("etat-journal");
-  const avant = curseurs[curseurs.length - 1];
+  const avant = cible[cible.length - 1];
+  boutons(false);
   const url = "/api/journal?n=" + tailleDePage + (avant === null ? "" : "&avant=" + avant);
   try {
     const lignes = await api(url, { signal: vie.signal });
     if (!vie.actuel(g)) return;
+    curseurs = cible;
     lignesPage = lignes;
     derniere = lignes.length < tailleDePage;
     dire(etat, lignes.length ? "" : curseurs.length > 1 ? "Plus aucune action avant celle-ci." : "Le journal est vide.");
@@ -61,11 +69,11 @@ async function charger() {
         el("td", { texte: l.action }),
         el("td", { classe: "texte-long", texte: JSON.stringify(l.detail) })));
     }
-    document.getElementById("journal-recent").disabled = curseurs.length <= 1;
-    document.getElementById("journal-ancien").disabled = derniere;
+    boutons(true);
     document.getElementById("page-journal").textContent = "page " + curseurs.length;
   } catch (e) {
     if (e.name === "AbortError" || !vie.actuel(g) || erreurSession(e)) return;
+    boutons(true);
     dire(etat, "Journal indisponible : " + messageErreur(e), true);
   }
 }
@@ -73,8 +81,7 @@ async function charger() {
 export function demarrerJournal() {
   if (!racine) creer();
   arreterJournal();
-  curseurs = [null];
-  charger();
+  charger([null]);
 }
 
 export function arreterJournal() {

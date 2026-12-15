@@ -76,22 +76,25 @@ async function envoyerTous(choisis) {
   document.getElementById("bouton-envoyer-import").disabled = true;
   vider(document.getElementById("liste-envois"));
   const lignes = lignesActives = choisis.map(ligneEnvoi);
-  for (let i = 0; i < choisis.length; i++) {
-    if (envoi.signal.aborted) break;
-    await envoyerUn(choisis[i], lignes[i], envoi.signal);
-    lignes[i].fini = true;
+  try {
+    for (let i = 0; i < choisis.length; i++) {
+      if (envoi.signal.aborted) break;
+      await envoyerUn(choisis[i], lignes[i], envoi.signal);
+      lignes[i].fini = true;
+    }
+  } finally {
+    // un envoi coupe (jeton perdu, erreur) laisse les lignes restantes marquees "interrompu"
+    for (const l of lignes) {
+      if (l.fini) continue;
+      l.barre.hidden = true;
+      dire(l.etat, "interrompu : à renvoyer", true);
+      l.fini = true;
+    }
+    envoiEnCours = false;
+    envoi = null;
+    window.removeEventListener("beforeunload", avertir);
+    document.getElementById("bouton-envoyer-import").disabled = false;
   }
-  // un envoi coupe (jeton perdu) laisse les lignes restantes marquees "interrompu"
-  for (const l of lignes) {
-    if (l.fini) continue;
-    l.barre.hidden = true;
-    dire(l.etat, "interrompu : à renvoyer", true);
-    l.fini = true;
-  }
-  envoiEnCours = false;
-  envoi = null;
-  window.removeEventListener("beforeunload", avertir);
-  document.getElementById("bouton-envoyer-import").disabled = false;
   if (sectionOuverte) chargerFichiers();
 }
 

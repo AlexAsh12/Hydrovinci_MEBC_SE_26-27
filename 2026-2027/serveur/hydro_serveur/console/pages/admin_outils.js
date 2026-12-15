@@ -84,6 +84,14 @@ export function dire(cible, texte, erreur = false) {
 
 export function erreurSession(e) { return e instanceof ErreurApi && e.statut === 401; }
 
+/* Session perdue (401) ou deconnexion : aucun dialogue ne reste ouvert sur l'ecran de
+ * connexion (leur evenement "close" efface ce qu'ils montraient, un code par exemple). */
+function fermerDialogues() {
+  for (const d of document.querySelectorAll("dialog.confirmation")) d.close("non");
+}
+window.addEventListener("session-perdue", fermerDialogues);
+window.addEventListener("jeton-oublie", fermerDialogues);
+
 /* --- dialogue de confirmation ----------------------------------------------------------- */
 
 /* Demande une confirmation ; rend true si la personne confirme. `corps` : texte ou noeud. */
