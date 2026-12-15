@@ -25,6 +25,7 @@ PERIODE_ECRITURE_S = 2.0
 PERIODE_IMPORT_S = 10.0
 PERIODE_SORTIES_S = 60.0
 FENETRE_SORTIES_MS = 3_600_000   # les sorties de la derniere heure sont recalculees en continu
+PAUSE_RELANCE_S = 5.0            # avant de relancer le lien arrete sur une erreur imprevue
 CONFIG_DEFAUT = Path("/etc/hydro-serveur/serveur.conf")
 
 journal = logging.getLogger(__name__)
@@ -130,7 +131,7 @@ class Collecteur:
             # redemarrage pendant un Direct public : les clients le savent des leur connexion
             self._annoncer_direct(self._maintenant(), enregistrer=False)
         self._taches = [
-            asyncio.create_task(self._lien.tourner()),
+            asyncio.create_task(self._surveiller_lien()),
             asyncio.create_task(self._periodique("ecriture", PERIODE_ECRITURE_S, self.vider)),
             asyncio.create_task(self._periodique(
                 "import", PERIODE_IMPORT_S, lambda: self.importer_dossier(attendre_stable=True))),
@@ -143,7 +144,9 @@ class Collecteur:
         """Arrete tout et ecrit ce qui reste ; peut etre rappelee."""
         for tache in self._taches:
             tache.cancel()
-        await asyncio.gather(*self._taches, return_exceptions=True)
+        for resultat in await asyncio.gather(*self._taches, return_exceptions=True):
+            if isinstance(resultat, Exception):   # CancelledError n'en est pas une
+                journal.error("tache arretee sur une erreur", exc_info=resultat)
         self._taches = []
         for serveur in self._serveurs:
             serveur.close()
@@ -159,6 +162,20 @@ class Collecteur:
                 if conn is not None:
                     conn.close()
             self._connc = self._connp = None
+
+    async def _surveiller_lien(self) -> None:
+        """Fait tourner le lien ; s'il s'arrete sur une erreur imprevue (une ligne du bateau que
+        la lecture ne digere pas, par exemple), le journalise et le relance (R19)."""
+        while True:
+            try:
+                await self._lien.tourner()
+            except Exception:  # noqa: BLE001 - survivre a tout ce que dit le bateau
+                journal.exception("lien bateau arrete sur une erreur, relance dans %s s",
+                                  PAUSE_RELANCE_S)
+            if self._lien.etat.connecte:
+                self._lien.etat.connecte = False
+                self._sur_etat(self._lien.etat)
+            await asyncio.sleep(PAUSE_RELANCE_S)
 
     async def _periodique(self, nom: str, periode_s: float,
                           action: Callable[[], Awaitable]) -> None:
@@ -278,30 +295,40 @@ class Collecteur:
         return resultats
 
     def _importer_fichier(self, chemin: Path) -> dict:
-        avant = self._etendues()
+        """Importe un fichier ; tout echec le range dans refuses/ (R18) : il n'est pas repris
+        sans fin et ne bloque pas les fichiers suivants."""
         try:
+            avant = self._etendues()
             r = importation.importer(self._connc, chemin, self._config.dossier_archive,
                                      self._maintenant())
+            journal.info("import de %s : %s", chemin.name, r.statut)
+            self._reprendre(r.plages, avant)
+            chemin.unlink()
         except importation.ErreurImport as e:
-            cible = self._refuser(chemin)
-            journal.warning("import de %s refuse (%s) : deplace dans %s", chemin.name, e, cible)
-            return {"nom": chemin.name, "statut": "refuse", "fichier_id": None, "erreur": str(e)}
-        journal.info("import de %s : %s", chemin.name, r.statut)
-        self._reprendre(r.plages, avant)
-        chemin.unlink()
+            journal.warning("import de %s refuse : %s", chemin.name, e)
+            return self._refuser(chemin, str(e))
+        except Exception as e:  # noqa: BLE001 - une boite noire abimee ne doit rien bloquer
+            journal.exception("import de %s : erreur imprevue, fichier refuse", chemin.name)
+            for conn in (self._connc, self._connp):
+                if conn.in_transaction:
+                    conn.rollback()
+            return self._refuser(chemin, f"{type(e).__name__} : {e}")
         return {"nom": chemin.name, "statut": r.statut, "fichier_id": r.fichier_id}
 
     @staticmethod
-    def _refuser(chemin: Path) -> Path:
+    def _refuser(chemin: Path, erreur: str) -> dict:
         """Deplace un fichier refuse dans refuses/, sans jamais ecraser un refus precedent."""
         dossier = chemin.parent / "refuses"
-        dossier.mkdir(exist_ok=True)
-        cible, n = dossier / chemin.name, 0
-        while cible.exists():
-            n += 1
-            cible = dossier / f"{chemin.name}.{n}"
-        chemin.rename(cible)
-        return cible
+        try:
+            dossier.mkdir(exist_ok=True)
+            cible, n = dossier / chemin.name, 0
+            while cible.exists():
+                n += 1
+                cible = dossier / f"{chemin.name}.{n}"
+            chemin.rename(cible)
+        except OSError:
+            journal.exception("%s : impossible de le deplacer dans %s", chemin.name, dossier)
+        return {"nom": chemin.name, "statut": "refuse", "fichier_id": None, "erreur": erreur}
 
     # --- commandes ---
 

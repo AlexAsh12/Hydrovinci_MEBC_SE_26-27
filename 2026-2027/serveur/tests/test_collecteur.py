@@ -8,7 +8,7 @@ import time
 import pytest
 from outils import boite_synthetique, ecrire_boite
 
-from hydro_serveur import commande
+from hydro_serveur import collecteur, commande, evenements
 from hydro_serveur.collecteur import Collecteur
 from hydro_serveur.commande import envoyer
 from hydro_serveur.config import Config
@@ -295,6 +295,83 @@ def test_import_dossier(tmp_path):
         assert (await banc.cmd("importer"))["resultats"] == []
         assert (dossier / ".boite_000003_20261214-101010.jsonl.part").is_file()
     executer(tmp_path, scenario)
+
+
+def test_boite_abimee_refusee_sans_bloquer_les_suivantes(tmp_path, caplog):   # R18
+    async def scenario(banc):
+        dossier = banc.config.dossier_import
+        abimee = boite_synthetique()
+        abimee[1]["roulis"] = [1, 2]   # liste dans une colonne typee : sqlite refuse la ligne
+        ecrire_boite(dossier, NOM_BOITE, abimee)
+        nom2 = "boite_000002_20261213-101010.jsonl"
+        ecrire_boite(dossier, nom2, boite_synthetique(up0=900_000, numero=2))
+        rep = await banc.cmd("importer")
+        assert rep["ok"] is True
+        par_nom = {r["nom"]: r for r in rep["resultats"]}
+        assert set(par_nom) == {NOM_BOITE, nom2}
+        assert par_nom[NOM_BOITE]["statut"] == "refuse"
+        assert par_nom[NOM_BOITE]["fichier_id"] is None and "list" in par_nom[NOM_BOITE]["erreur"]
+        assert par_nom[nom2]["statut"] == "importe"
+        restants = sorted(p.relative_to(dossier).as_posix()
+                          for p in dossier.rglob("*") if p.is_file())
+        assert restants == [f"refuses/{NOM_BOITE}"]
+        # rien du fichier abime en base : seul le second y est
+        assert [f["nom"] for f in (await banc.cmd("fichiers"))["fichiers"]] == [nom2]
+        assert banc.complet("SELECT COUNT(*), MIN(fichier_id) FROM imu") == [
+            (10, par_nom[nom2]["fichier_id"])]
+        assert banc.complet("SELECT COUNT(*) FROM gps") == [(10,)]
+        # la tache de fond passe aussi, sans lever
+        ecrire_boite(dossier, "boite_000003_20261214-101010.jsonl", abimee)
+        assert await banc.col.importer_dossier(attendre_stable=True) == []
+        resultats = await banc.col.importer_dossier(attendre_stable=True)
+        assert [r["statut"] for r in resultats] == ["refuse"]
+    executer(tmp_path, scenario)
+    assert f"import de {NOM_BOITE}" in caplog.text and "ProgrammingError" in caplog.text
+
+
+def test_lien_relance_apres_une_erreur(tmp_path, caplog, monkeypatch):   # R19
+    # une ligne du bateau qui fait lever lire_ligne (RecursionError sur un JSON tres imbrique) :
+    # le lien s'arrete ; le collecteur le journalise, marque la liaison coupee et le relance
+    vraie = evenements.lire_ligne
+    levees = []
+
+    def lire_ligne(ligne):
+        if isinstance(ligne, str) and '"boum"' in ligne and not levees:
+            levees.append(ligne)
+            raise RecursionError("maximum recursion depth exceeded while decoding a JSON array")
+        return vraie(ligne)
+
+    monkeypatch.setattr(evenements, "lire_ligne", lire_ligne)
+    monkeypatch.setattr(collecteur, "PAUSE_RELANCE_S", 0.1, raising=False)
+
+    async def scenario(banc):
+        r = await banc.client("complet")
+        await banc.brancher()
+        await banc.sim.emettre({"t": "boum"})
+        await lire_jusqua(r, lambda ev: ev["t"] == "liaison" and ev["connecte"] is False)
+        await lire_jusqua(r, lambda ev: ev["t"] == "liaison" and ev["connecte"] is True)
+        assert levees and banc.sim.connexions == 2
+        await banc.brancher()
+        await banc.sim.emettre({"t": "imu", "roulis": 5})
+        await lire_jusqua(r, lambda ev: ev["t"] == "imu" and ev.get("roulis") == 5)
+        await banc.col.vider()
+        assert banc.complet("SELECT roulis FROM imu") == [(5,)]
+        liaisons = banc.complet("SELECT json FROM evenements WHERE t = 'liaison' ORDER BY rowid")
+        assert [json.loads(j)["connecte"] for (j,) in liaisons] == [True, False, True]
+    executer(tmp_path, scenario)
+    assert "lien bateau" in caplog.text and "RecursionError" in caplog.text
+
+
+def test_arreter_journalise_une_tache_tombee(tmp_path, caplog, monkeypatch):   # R19
+    async def tombe(self, nom, periode_s, action):
+        raise RuntimeError(f"tache {nom} tombee")
+
+    monkeypatch.setattr(Collecteur, "_periodique", tombe)
+
+    async def scenario(banc):
+        await asyncio.sleep(0.05)
+    executer(tmp_path, scenario)
+    assert "tache ecriture tombee" in caplog.text
 
 
 def test_import_pendant_le_direct_public(tmp_path):   # R4
