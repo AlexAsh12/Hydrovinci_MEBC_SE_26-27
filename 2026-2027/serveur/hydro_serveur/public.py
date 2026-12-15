@@ -7,6 +7,7 @@ restant, cellules, mv, ma, mw) ni sorte bms/power n'est jamais emis ; les temper
 batteries sortent seulement transformees en evenement "batteries".
 """
 import json
+import math
 import sqlite3
 from pathlib import Path
 from typing import Iterable
@@ -31,7 +32,8 @@ _TABLES_TEMPS = ("gps", "vitesse", "imu", "batteries")
 
 
 def _nombre(v) -> bool:
-    return isinstance(v, (int, float)) and not isinstance(v, bool)
+    """Vrai pour un nombre fini (ni bool, ni NaN, ni infini)."""
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
 
 
 class FiltrePublic:
@@ -55,7 +57,7 @@ class FiltrePublic:
         if t == "imu":
             sortie = {"t": "imu", "ts": ts}
             for cle in ("roulis", "tangage", "cap"):
-                if ev.get(cle) is not None:
+                if _nombre(ev.get(cle)):
                     sortie[cle] = ev[cle]
             return [sortie]
         if t == "bms":
@@ -65,25 +67,25 @@ class FiltrePublic:
             self._maj_sondes(ev, ts)
             return self._batteries(ts)
         if t == "liaison":
-            return [self._copie("liaison", ev, ts, ("connecte", "dernier_ms"))]
+            if not isinstance(ev.get("connecte"), bool):
+                return []
+            sortie = {"t": "liaison", "ts": ts, "connecte": ev["connecte"]}
+            dernier = ev.get("dernier_ms")
+            if isinstance(dernier, int) and not isinstance(dernier, bool) and dernier >= 0:
+                sortie["dernier_ms"] = dernier
+            return [sortie]
         if t == "direct":
-            return [self._copie("direct", ev, ts, ("allume",))]
+            if not isinstance(ev.get("allume"), bool):
+                return []
+            return [{"t": "direct", "ts": ts, "allume": ev["allume"]}]
         return []
 
     @staticmethod
-    def _copie(t: str, ev: dict, ts: int, cles: tuple[str, ...]) -> dict:
-        sortie = {"t": t, "ts": ts}
-        for cle in cles:
-            if cle in ev:
-                sortie[cle] = ev[cle]
-        return sortie
-
-    @staticmethod
     def _gps(ev: dict, ts: int) -> list[dict]:
-        if ev.get("fix") != 1 or ev.get("lat") is None or ev.get("lon") is None:
+        if ev.get("fix") != 1 or not _nombre(ev.get("lat")) or not _nombre(ev.get("lon")):
             return []
         sortie = {"t": "gps", "ts": ts, "lat": ev["lat"], "lon": ev["lon"]}
-        if ev.get("vit") is not None:
+        if _nombre(ev.get("vit")):
             sortie["vit"] = ev["vit"]
         if _nombre(ev.get("cap")) and ev["cap"] >= 0:
             sortie["cap"] = ev["cap"]

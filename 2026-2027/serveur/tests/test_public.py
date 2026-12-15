@@ -1,3 +1,4 @@
+import json
 import sqlite3
 
 from hydro_serveur.base import inserer, ouvrir
@@ -19,11 +20,37 @@ TOUT = [
 ]
 
 
+def mots(o):
+    """Toutes les cles et chaines d'une structure JSON, a tous les niveaux."""
+    if isinstance(o, dict):
+        for k, v in o.items():
+            yield k
+            yield from mots(v)
+    elif isinstance(o, list):
+        for v in o:
+            yield from mots(v)
+    elif isinstance(o, str):
+        yield o
+
+
+def valeurs(o):
+    if isinstance(o, dict):
+        for v in o.values():
+            yield from valeurs(v)
+    elif isinstance(o, list):
+        for v in o:
+            yield from valeurs(v)
+    else:
+        yield o
+
+
 def test_aucun_champ_energie():
     f = FiltrePublic(frozenset(), "Batterie")
     sortis = [p for ev in TOUT for p in f.filtrer(ev)]
     assert {p["t"] for p in sortis} == {"gps", "imu", "vitesse", "batteries"}
     assert all(not (set(p) & ENERGIE) for p in sortis)
+    assert all(not (set(mots(p)) & ENERGIE) for p in sortis)
+    assert all(v not in (5000, 10, 800, 3300, 12000, 500, 6000) for p in sortis for v in valeurs(p))
     assert [p for p in sortis if p["t"] == "gps"][0] == {"t": "gps", "ts": 1, "lat": 43.7, "lon": 7.4, "vit": 2.0}
 
 
@@ -57,6 +84,42 @@ def test_sans_ts_entier_et_gps_incomplets():
     assert f.filtrer({"t": "liaison", "ts": 1, "connecte": True, "dernier_ms": 5, "ip": "x"}) == [
         {"t": "liaison", "ts": 1, "connecte": True, "dernier_ms": 5}]
     assert f.filtrer({"t": "direct", "ts": 1, "allume": True, "x": 1}) == [{"t": "direct", "ts": 1, "allume": True}]
+
+
+MAUVAIS = [{"soc": 800, "mv": 12000}, [1], "x", True, float("nan"), float("inf")]
+BOOLS_MAUVAIS = [{"soc": 800}, [1], "x", 1, 0, float("nan")]
+
+
+def test_valeurs_de_mauvais_type_ne_sortent_pas():
+    f = FiltrePublic(frozenset({"28AA"}), "Batterie")
+    modeles = {
+        "gps": ({"t": "gps", "ts": 1, "fix": 1, "lat": 1.0, "lon": 2.0, "vit": 3.0, "cap": 4.0},
+                ("lat", "lon"), ("vit", "cap"), MAUVAIS),
+        "imu": ({"t": "imu", "ts": 1, "roulis": 1.0, "tangage": 2.0, "cap": 3.0},
+                (), ("roulis", "tangage", "cap"), MAUVAIS),
+        "vitesse": ({"t": "vitesse", "ts": 1, "ms": 2.0}, ("ms",), (), MAUVAIS),
+        "liaison": ({"t": "liaison", "ts": 1, "connecte": True, "dernier_ms": 5},
+                    ("connecte",), (), BOOLS_MAUVAIS),
+        "direct": ({"t": "direct", "ts": 1, "allume": True}, ("allume",), (), BOOLS_MAUVAIS),
+    }
+    for t, (modele, obligatoires, facultatives, mauvaises) in modeles.items():
+        for cle in obligatoires + facultatives:
+            for mauvais in mauvaises:
+                sortis = f.filtrer(dict(modele, **{cle: mauvais}))
+                if cle in obligatoires:
+                    assert sortis == [], (t, cle, mauvais)
+                else:
+                    assert all(cle not in p for p in sortis), (t, cle, mauvais)
+                for p in sortis:
+                    texte = json.dumps(p, allow_nan=False)
+                    assert "soc" not in texte and "12000" not in texte
+    for mauvais in MAUVAIS + [1.5, -1]:
+        [p] = f.filtrer({"t": "liaison", "ts": 1, "connecte": True, "dernier_ms": mauvais})
+        assert "dernier_ms" not in p
+    # temperatures non numeriques
+    assert f.filtrer({"t": "bms", "ts": 1, "id": 1, "temps": [{"soc": 1}, float("nan"), True, "x"]}) == []
+    assert f.filtrer({"t": "temp", "ts": 1, "sondes": [{"rom": "28AA", "c": float("nan")},
+                                                          {"rom": "28AA", "c": {"mv": 1}}]}) == []
 
 
 def test_bms_invalide_ignore():
