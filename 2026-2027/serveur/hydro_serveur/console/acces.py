@@ -65,16 +65,22 @@ def nom_valide(nom: str) -> str:
     return nom
 
 
-def creer_invitation(conn: sqlite3.Connection, nom: str, maintenant: int) -> str:
-    """Cree une invitation a usage unique, valable 24 h ; renvoie le code (garde hache)."""
+def creer_invitation(conn: sqlite3.Connection, nom: str, maintenant: int, *,
+                     par_membre_id: int | None = None) -> str:
+    """Cree une invitation a usage unique, valable 24 h ; renvoie le code (garde hache).
+
+    par_membre_id : le membre qui invite depuis la console ; None pour la commande
+    SSH, seule a pouvoir donner une passkey de plus a un nom existant (secours)."""
     nom = nom_valide(nom)
     signes = [secrets.choice(ALPHABET_CODE) for _ in range(GROUPES_CODE * LONGUEUR_GROUPE)]
     code = "-".join("".join(signes[i:i + LONGUEUR_GROUPE])
                     for i in range(0, len(signes), LONGUEUR_GROUPE))
     with conn:
         conn.execute(
-            "INSERT INTO invitations (code_hache, nom, cree_ms, expire_ms) VALUES (?, ?, ?, ?)",
-            (_hacher(_normaliser_code(code)), nom, maintenant, maintenant + DUREE_INVITATION_MS))
+            "INSERT INTO invitations (code_hache, nom, cree_ms, expire_ms, par_membre_id)"
+            " VALUES (?, ?, ?, ?, ?)",
+            (_hacher(_normaliser_code(code)), nom, maintenant, maintenant + DUREE_INVITATION_MS,
+             par_membre_id))
     return code
 
 
@@ -221,9 +227,14 @@ class Acces:
         return entree
 
     def _invitation(self, conn: sqlite3.Connection, code_hache: str):
+        """L'invitation utilisable de ce code, ou None. Une invitation faite depuis la
+        console ne vaut que pour un nom encore libre (seule la commande SSH reprend un
+        nom existant)."""
         return conn.execute(
-            "SELECT nom FROM invitations WHERE code_hache = ? AND utilise_ms IS NULL"
-            " AND expire_ms > ?", (code_hache, self.maintenant())).fetchone()
+            "SELECT i.nom FROM invitations i WHERE i.code_hache = ? AND i.utilise_ms IS NULL"
+            " AND i.expire_ms > ? AND (i.par_membre_id IS NULL"
+            " OR NOT EXISTS (SELECT 1 FROM membres m WHERE m.nom = i.nom))",
+            (code_hache, self.maintenant())).fetchone()
 
     def _options(self, options) -> dict:
         return json.loads(options_to_json(options))
@@ -363,7 +374,12 @@ class Acces:
         # un nom existant (actif ou retire) ne se reprend que par la commande SSH
         if conn.execute("SELECT 1 FROM membres WHERE nom = ?", (nom,)).fetchone() is not None:
             return _erreur("nom deja pris", 409)
-        code = creer_invitation(conn, nom, self.maintenant())
+        maintenant = self.maintenant()
+        if conn.execute("SELECT 1 FROM invitations WHERE nom = ? AND utilise_ms IS NULL"
+                        " AND expire_ms > ?", (nom, maintenant)).fetchone() is not None:
+            return _erreur("invitation en attente", 409)
+        code = creer_invitation(conn, nom, maintenant,
+                                par_membre_id=request.state.membre["membre_id"])
         journaliser(conn, request.state.membre["nom"], _tailscale(request), "invitation",
                     {"nom": nom})
         return JSONResponse({"code": code})
@@ -382,6 +398,9 @@ class Acces:
         with conn:
             conn.execute("UPDATE membres SET actif = 0 WHERE id = ?", (membre_id,))
             conn.execute("DELETE FROM sessions WHERE membre_id = ?", (membre_id,))
+            # ses invitations pas encore utilisees ne valent plus rien
+            conn.execute("DELETE FROM invitations WHERE par_membre_id = ? AND utilise_ms IS NULL",
+                         (membre_id,))
         journaliser(conn, request.state.membre["nom"], _tailscale(request), "retrait",
                     {"id": membre_id, "nom": ligne["nom"]})
         return JSONResponse({"ok": True})

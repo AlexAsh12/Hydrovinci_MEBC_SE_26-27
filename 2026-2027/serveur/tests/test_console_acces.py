@@ -1,6 +1,8 @@
 import re
 from pathlib import Path
 
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
@@ -11,7 +13,7 @@ from hydro_serveur.console.acces import (
     DUREE_DEFI_MS, DUREE_INVITATION_MS, DUREE_SESSION_MS, INACTIVITE_MS, creer_invitation)
 from hydro_serveur.console.app import creer_app
 
-from outils_webauthn import Authentificateur
+from outils_webauthn import Authentificateur, b64url
 
 EXEMPLE = Path(__file__).parent.parent / "serveur.conf.exemple"
 ORIGINE = "http://localhost:8081"
@@ -317,6 +319,107 @@ def test_invitation_console_refuse_un_nom_existant(tmp_path):
         assert conn.execute("SELECT COUNT(*) FROM invitations").fetchone()[0] == avant
     finally:
         conn.close()
+
+
+def test_signature_verifiee(tmp_path):
+    app, client, horloge, chemin = _console(tmp_path)
+    with client as c:
+        # compteur 0 et 0 : seul le controle de signature peut refuser
+        cle = Authentificateur(compteur=0)
+        assert _inscrire(c, _inviter(chemin, "Alice", horloge()), cle).status_code == 200
+
+        # une autre cle qui reprend l'identifiant de la passkey enregistree
+        imposteur = Authentificateur(compteur=0)
+        imposteur.id = cle.id
+        r = _connecter(c, imposteur)
+        assert r.status_code == 403 and r.json() == {"erreur": "passkey"}
+
+        # bonne cle, signature bien formee mais sur d'autres donnees
+        d = c.post("/api/acces/connexion/debut").json()
+        reponse = cle.connecter(d["options"], ORIGINE)
+        reponse["response"]["signature"] = b64url(
+            cle.cle.sign(b"autre chose", ec.ECDSA(hashes.SHA256())))
+        r = c.post("/api/acces/connexion/fin", json={"defi_id": d["defi_id"], "reponse": reponse})
+        assert r.status_code == 403
+
+        assert _connecter(c, cle).status_code == 200
+
+
+def _ids(c, jeton):
+    return {nom: m["id"] for nom, m in _membres(c, jeton).items()}
+
+
+def test_invitation_console_pour_un_nom_pris_entre_temps(tmp_path):
+    app, client, horloge, chemin = _console(tmp_path)
+    with client as c:
+        jeton_a = _inscrire(c, _inviter(chemin, "Alice", horloge()), Authentificateur()).json()["jeton"]
+        jeton_b = _inscrire(c, _inviter(chemin, "Bob", horloge()), Authentificateur()).json()["jeton"]
+        r = c.post("/api/membres/invitation", headers=_auth(jeton_a), json={"nom": "Zoe"})
+        assert r.status_code == 200
+        code1 = r.json()["code"]
+        # une invitation est deja en attente pour Zoe : la console n'en refait pas
+        r = c.post("/api/membres/invitation", headers=_auth(jeton_a), json={"nom": "Zoe"})
+        assert r.status_code == 409 and r.json() == {"erreur": "invitation en attente"}
+        r = c.post("/api/membres/invitation", headers=_auth(jeton_b), json={"nom": "Zoe"})
+        assert r.status_code == 409
+
+        # scenario de la revue : deux codes de la console pour Zoe (comme avant le 409)
+        conn = _base(chemin)
+        try:
+            code2 = creer_invitation(conn, "Zoe", horloge(), par_membre_id=_ids(c, jeton_a)["Alice"])
+        finally:
+            conn.close()
+        zoe, alice_bis = Authentificateur(), Authentificateur()
+        assert _inscrire(c, code1, zoe).status_code == 200
+        r = _inscrire(c, code2, alice_bis)                 # Alice tente de devenir Zoe
+        assert r.status_code == 403 and r.json() == {"erreur": "invitation"}
+        assert _membres(c, jeton_a)["Zoe"]["passkeys"] == 1
+        assert c.post("/api/membres/retirer", headers=_auth(jeton_b),
+                      json={"id": _ids(c, jeton_b)["Alice"]}).status_code == 200
+        assert _connecter(c, alice_bis).status_code == 403
+        assert _connecter(c, zoe).status_code == 200
+
+
+def test_invitation_console_en_attente_et_secours_ssh(tmp_path, capsys):
+    conf = _conf(tmp_path)
+
+    def inviter_ssh(nom):
+        assert invitation.main(["--config", str(conf), "--nom", nom]) == 0
+        return re.search(r"\b[0-9A-Z]{5}-[0-9A-Z]{5}-[0-9A-Z]{5}\b",
+                         capsys.readouterr().out).group(0)
+
+    app, client, horloge, chemin = _console(tmp_path)
+    with client as c:
+        jeton_a = _inscrire(c, inviter_ssh("Alice"), Authentificateur()).json()["jeton"]
+        r = c.post("/api/membres/invitation", headers=_auth(jeton_a), json={"nom": "Zoe"})
+        code_console = r.json()["code"]
+        zoe = Authentificateur()
+        assert _inscrire(c, inviter_ssh("Zoe"), zoe).status_code == 200
+        # le code de la console, encore en attente, ne donne pas de passkey sur Zoe
+        assert _inscrire(c, code_console, Authentificateur()).status_code == 403
+        # le secours par SSH, lui, ajoute bien une passkey a Zoe
+        zoe2 = Authentificateur()
+        assert _inscrire(c, inviter_ssh("Zoe"), zoe2).status_code == 200
+        assert _membres(c, jeton_a)["Zoe"]["passkeys"] == 2
+        assert _connecter(c, zoe2).status_code == 200
+
+
+def test_retrait_annule_les_invitations_du_membre(tmp_path):
+    app, client, horloge, chemin = _console(tmp_path)
+    with client as c:
+        jeton_a = _inscrire(c, _inviter(chemin, "Alice", horloge()), Authentificateur()).json()["jeton"]
+        jeton_b = _inscrire(c, _inviter(chemin, "Bob", horloge()), Authentificateur()).json()["jeton"]
+        code_a = c.post("/api/membres/invitation", headers=_auth(jeton_a),
+                        json={"nom": "Zoe"}).json()["code"]
+        code_b = c.post("/api/membres/invitation", headers=_auth(jeton_b),
+                        json={"nom": "Yves"}).json()["code"]
+        assert c.post("/api/membres/retirer", headers=_auth(jeton_b),
+                      json={"id": _ids(c, jeton_b)["Alice"]}).status_code == 200
+        assert _inscrire(c, code_a, Authentificateur()).status_code == 403
+        assert _inscrire(c, code_b, Authentificateur()).status_code == 200
+        # le nom de Zoe est de nouveau libre pour une invitation de la console
+        r = c.post("/api/membres/invitation", headers=_auth(jeton_b), json={"nom": "Zoe"})
+        assert r.status_code == 200
 
 
 def test_commande_reinvite_un_nom_existant(tmp_path, capsys):

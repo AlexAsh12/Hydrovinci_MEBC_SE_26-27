@@ -16,7 +16,8 @@ CREATE TABLE IF NOT EXISTS passkeys (id BLOB PRIMARY KEY, membre_id INTEGER NOT 
     dernier_ms INTEGER);
 CREATE INDEX IF NOT EXISTS passkeys_membre ON passkeys(membre_id);
 CREATE TABLE IF NOT EXISTS invitations (code_hache TEXT PRIMARY KEY, nom TEXT NOT NULL,
-    cree_ms INTEGER NOT NULL, expire_ms INTEGER NOT NULL, utilise_ms INTEGER);
+    cree_ms INTEGER NOT NULL, expire_ms INTEGER NOT NULL, utilise_ms INTEGER,
+    par_membre_id INTEGER);
 CREATE TABLE IF NOT EXISTS sessions (jeton_hache TEXT PRIMARY KEY, membre_id INTEGER NOT NULL,
     cree_ms INTEGER NOT NULL, vu_ms INTEGER NOT NULL, expire_ms INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS journal (id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, membre TEXT,
