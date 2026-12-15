@@ -44,3 +44,6 @@ _autosave-*
 **/ground/src/token.json
 **/ground/data/
 **/serveur/.venv/
+
+# Fonds de carte hors ligne (extraits PMTiles, fabriques par serveur/carte/preparer_carte.sh)
+*.pmtiles

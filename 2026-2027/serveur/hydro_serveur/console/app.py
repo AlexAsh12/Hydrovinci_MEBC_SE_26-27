@@ -9,7 +9,7 @@ from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.requests import Request
-from starlette.responses import FileResponse, JSONResponse
+from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route
 
 from ..collecteur import maintenant_ms
@@ -27,6 +27,18 @@ async def ping(request: Request) -> JSONResponse:
 
 async def index(request: Request) -> FileResponse:
     return FileResponse(PAGES / "index.html", media_type="text/html")
+
+
+async def carte(request: Request) -> FileResponse | Response:
+    """Sert un fichier de `<donnees>/carte/` (PMTiles) ; FileResponse gere les requetes Range."""
+    nom = request.path_params["fichier"]
+    # Nom simple seulement : ni separateur, ni point initial
+    if not nom or nom.startswith(".") or "/" in nom or "\\" in nom or "\x00" in nom:
+        return Response(status_code=404)
+    chemin = request.app.state.cfg.dossier_donnees / "carte" / nom
+    if not chemin.is_file():
+        return Response(status_code=404)
+    return FileResponse(chemin, media_type="application/octet-stream")
 
 
 def creer_app(cfg: Config, cfgc: ConfigConsole, *,
@@ -58,6 +70,7 @@ def creer_app(cfg: Config, cfgc: ConfigConsole, *,
         Route("/api/ping", ping),
         Route("/api/direct", route_direct),
         Route("/", index),
+        Route("/carte/{fichier}", carte),
         *actions.routes,
         *historique.routes,
         *imports.routes,
