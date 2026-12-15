@@ -34,6 +34,8 @@ class Direct:
         self._il_y_a_du_monde = asyncio.Event()
         self.photo: dict[str, dict] = {}
         self.collecteur = False
+        self._arrete = False
+        self._boucle = asyncio.get_running_loop()
 
     @property
     def abonnes(self) -> int:
@@ -47,6 +49,9 @@ class Direct:
         file: asyncio.Queue[bytes | None] = asyncio.Queue(self._taille_file + len(debut))
         for ligne in debut:
             file.put_nowait(ligne)
+        if self._arrete:
+            file.put_nowait(None)
+            return file
         self._files.add(file)
         self._il_y_a_du_monde.set()
         return file
@@ -56,12 +61,24 @@ class Direct:
         if not self._files:
             self._il_y_a_du_monde.clear()
 
+    def arreter(self) -> None:
+        """Termine tous les flux ouverts (arret du serveur) ; a appeler de n'importe quel fil."""
+        self._boucle.call_soon_threadsafe(self._finir)
+
+    def _finir(self) -> None:
+        self._arrete = True
+        for file in list(self._files):
+            self.desabonner(file)
+            while not file.empty():
+                file.get_nowait()
+            file.put_nowait(None)
+
     def _diffuser(self, ligne: bytes) -> None:
         for file in list(self._files):
             try:
                 file.put_nowait(ligne)
             except asyncio.QueueFull:
-                # navigateur trop lent : on le coupe, les autres ne sont pas genés
+                # navigateur trop lent : on le coupe, les autres ne sont pas touches
                 self.desabonner(file)
                 while not file.empty():
                     file.get_nowait()

@@ -1,6 +1,9 @@
 import asyncio
+import contextlib
 import dataclasses
 import json
+import signal
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -11,6 +14,7 @@ from starlette.testclient import TestClient
 from hydro_serveur.collecteur import maintenant_ms
 from hydro_serveur.config import charger_console
 from hydro_serveur.console import acces, base_console, direct as mod_direct
+from hydro_serveur.console.__main__ import creer_serveur
 from hydro_serveur.console.app import creer_app
 from hydro_serveur.console.direct import Direct
 from hydro_serveur.local import Canal, Commandes, adresse_reelle, ouvrir_serveur
@@ -135,6 +139,35 @@ def test_battement_et_deconnexion(tmp_path, monkeypatch):
                                 break
                 # le navigateur est parti : l'abonnement est libere
                 await attendre(lambda: app.state.direct.abonnes == 0)
+    lancer(scenario())
+
+
+def test_arret_avec_un_direct_ouvert(tmp_path):
+    """Serveur construit comme en production : l'arret ne reste pas bloque par un flux ouvert."""
+    async def scenario():
+        async with FauxCollecteur() as faux:
+            cfg, cfgc = _config(tmp_path)
+            cfg = dataclasses.replace(
+                cfg, adresse_complet=faux.adresse_complet, adresse_commandes=faux.adresse_commandes)
+            conn = base_console.ouvrir(cfgc.dossier_console / "console.db")
+            jeton = acces.ouvrir_session(
+                conn, acces.creer_membre(conn, "Test", maintenant_ms()), maintenant_ms())
+            conn.close()
+            app = creer_app(cfg, cfgc)
+            serveur = creer_serveur(app, dataclasses.replace(cfgc, port=0))
+            serveur.capture_signals = contextlib.nullcontext  # pas de vrais signaux (ils tueraient pytest)
+            tache = asyncio.create_task(serveur.serve())
+            await attendre(lambda: serveur.started or tache.done())
+            port = serveur.servers[0].sockets[0].getsockname()[1]
+            async with httpx.AsyncClient(timeout=10) as c:
+                async with c.stream("GET", f"http://127.0.0.1:{port}/api/direct",
+                                    headers=_entetes(jeton)) as r:
+                    await attendre(lambda: app.state.direct.abonnes == 1)
+                    debut = time.monotonic()
+                    serveur.handle_exit(signal.SIGTERM, None)
+                    await asyncio.wait_for(tache, 5)
+                    assert time.monotonic() - debut < 2.5  # bien avant le delai de 3 s
+                    assert [l async for l in r.aiter_lines()] in ([], [""])
     lancer(scenario())
 
 
