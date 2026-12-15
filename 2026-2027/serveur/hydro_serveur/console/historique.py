@@ -95,9 +95,11 @@ def series(conn, debut_ms: int, fin_ms: int, champs: list[str], points: int) -> 
     Si aucun champ n'a plus de `points` mesures dans la periode : valeurs brutes (min = moy =
     max). Sinon regroupement SQL par tranches de `pas = ceil((fin - debut + 1) / points)` ms ;
     le "ts" d'une tranche est son debut. Les valeurs NULL sont ignorees. Pour un cap
-    (ANGLES), "moy" est la moyenne circulaire (atan2 des moyennes des sinus et cosinus : une
-    tranche qui passe par le nord ne donne pas 180) ; "min" et "max" restent les valeurs
-    extremes enregistrees. "bmsN.x" ne lit que les lignes du BMS d'id N."""
+    (ANGLES), seules les valeurs valides (>= 0 ; le bateau ecrit -1 pour une route GPS
+    invalide) comptent : "moy" est leur moyenne circulaire (atan2 des moyennes des sinus et
+    cosinus : une tranche qui passe par le nord ne donne pas 180), "min" et "max" leurs
+    extremes ; une tranche sans aucune valeur valide garde les valeurs enregistrees (-1).
+    "bmsN.x" ne lit que les lignes du BMS d'id N."""
     debut_ms, fin_ms, points = _borner(debut_ms, fin_ms, points)
     resultat = {}
     for prefixe, cols in _separer(champs).items():
@@ -123,7 +125,8 @@ def series(conn, debut_ms: int, fin_ms: int, champs: list[str], points: int) -> 
             if angles:
                 _trigo(conn)
                 for c, tour in angles.items():
-                    agregats += f", AVG(SIN({c} * ?)), AVG(COS({c} * ?))"
+                    v = f"CASE WHEN {c} >= 0 THEN {c} END"     # valides seulement
+                    agregats += f", AVG(SIN({v} * ?)), AVG(COS({v} * ?)), MIN({v}), MAX({v})"
                     facteurs += [2 * math.pi / tour] * 2
             lignes = conn.execute(
                 f"SELECT (ts - ?) / ? AS tranche, {agregats} FROM {table} "
@@ -132,7 +135,7 @@ def series(conn, debut_ms: int, fin_ms: int, champs: list[str], points: int) -> 
         sortie = {f"{prefixe}.{c}": {"ts": [], "min": [], "moy": [], "max": []} for c in cols}
         for ligne in lignes:
             ts = ligne[0] if brut else debut_ms + ligne[0] * pas
-            trigo = 1 + 3 * len(cols)              # debut des moyennes de sinus et cosinus
+            trigo = 1 + 3 * len(cols)              # debut des agregats des caps (4 par cap)
             for i, c in enumerate(cols):
                 s = sortie[f"{prefixe}.{c}"]
                 if brut:
@@ -145,8 +148,10 @@ def series(conn, debut_ms: int, fin_ms: int, champs: list[str], points: int) -> 
                     if moy is None:
                         continue
                     if c in angles:
-                        k = rang[c]
-                        moy = _cap_moyen(ligne[trigo + 2 * k], ligne[trigo + 2 * k + 1], angles[c])
+                        sinus, cosinus, mini_v, maxi_v = ligne[trigo + 4 * rang[c]: trigo + 4 * rang[c] + 4]
+                        if sinus is not None:              # sinon : rien de valide, on garde -1
+                            moy = _cap_moyen(sinus, cosinus, angles[c])
+                            mini, maxi = mini_v, maxi_v
                 s["ts"].append(ts)
                 s["min"].append(mini)
                 s["moy"].append(moy)
@@ -185,7 +190,7 @@ def _evenement(ligne, sorte: str, cols: tuple[str, ...]) -> dict:
 
 
 def instant(conn, t_ms: int) -> dict:
-    """Etat du bateau a t : pour chaque sorte, la derniere ligne de ]t - 10 s, t] (bornes
+    """Etat du bateau a t : pour chaque sorte, la derniere ligne de [t - 10 s, t] (bornes
     comprises), au format et dans les unites des evenements du bateau. Cles : la sorte, et
     "bms1", "bms2"... pour une ligne par batterie (ids de IDS_BMS)."""
     sortie = {}

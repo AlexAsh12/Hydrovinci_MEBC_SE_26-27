@@ -330,3 +330,16 @@ def test_trigo_de_secours():
     conn = SansMaths()
     historique._trigo(conn)
     assert conn.ajoutees == {"SIN": (1, math.sin, True), "COS": (1, math.cos, True)}
+
+
+def test_series_cap_invalide(tmp_path, _base):
+    """Route GPS invalide (-1, ecrite par le bateau quand le cap n'est pas valide) : jamais
+    melee a la moyenne circulaire ; une tranche toute invalide reste a -1."""
+    gps = [{"ts": T0 + i * 10, "t": "gps", "fix": 1, "lat": 43.0, "lon": 7.0,
+            "cap": -1.0 if i < 100 or i % 2 else 90.0} for i in range(200)]
+    conn = _base(tmp_path, gps)
+    r = historique.series(conn, T0, T0 + 1999, ["gps.cap"], 2)["gps.cap"]   # tranches de 1 s
+    assert r["ts"] == [T0, T0 + 1000]
+    assert r["min"][0] == r["moy"][0] == r["max"][0] == -1       # tout invalide : -1
+    assert r["moy"][1] == pytest.approx(90)                       # moitie invalide : 90
+    assert r["min"][1] == r["max"][1] == 90

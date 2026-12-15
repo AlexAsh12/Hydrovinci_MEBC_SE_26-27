@@ -144,16 +144,18 @@ export function creerCourbes(conteneur) {
     };
     construire();
     choix.addEventListener("change", () => { p.cle = choix.value; construire(); enregistrer(); });
+    const observateur = new ResizeObserver(() => {
+      const largeur = Math.max(200, zone.clientWidth);
+      if (p.graphe && p.graphe.width !== largeur) p.graphe.setSize({ width: largeur, height: HAUTEUR });
+    });
+    observateur.observe(zone);
     retirer.addEventListener("click", () => {
+      observateur.disconnect();
       p.graphe.destroy();
       bloc.remove();
       panneaux.splice(panneaux.indexOf(p), 1);
       enregistrer();
     });
-    new ResizeObserver(() => {
-      const largeur = Math.max(200, zone.clientWidth);
-      if (p.graphe && p.graphe.width !== largeur) p.graphe.setSize({ width: largeur, height: HAUTEUR });
-    }).observe(zone);
     panneaux.push(p);
   }
 
@@ -383,19 +385,21 @@ export function creerCourbesHistorique(conteneur, { surSaut }) {
       enregistrer();
       charger();
     });
-    retirer.addEventListener("click", () => {
-      p.graphe.destroy();
-      bloc.remove();
-      panneaux.splice(panneaux.indexOf(p), 1);
-      enregistrer();
-    });
-    new ResizeObserver(() => {
+    const observateur = new ResizeObserver(() => {
       const largeur = Math.max(200, zone.clientWidth);
       if (p.graphe && p.graphe.width !== largeur) {
         p.graphe.setSize({ width: largeur, height: HAUTEUR });
         placerCurseur(p);
       }
-    }).observe(zone);
+    });
+    observateur.observe(zone);
+    retirer.addEventListener("click", () => {
+      observateur.disconnect();
+      p.graphe.destroy();
+      bloc.remove();
+      panneaux.splice(panneaux.indexOf(p), 1);
+      enregistrer();
+    });
     panneaux.push(p);
   }
 
@@ -447,6 +451,8 @@ export function creerCourbesHistorique(conteneur, { surSaut }) {
       fin = Math.min(periode.fin, debut + ZOOM_MIN_MS);
     }
     vue = { debut, fin };
+    if (controle) controle.abort();          // une reponse d'avant ne dessine pas la vue nouvelle
+    controle = null;
     // tout de suite : les points deja la, agrandis ; puis les points fins du serveur
     for (const p of panneaux) {
       p.graphe.setData(tableau(p.champ));

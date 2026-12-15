@@ -51,8 +51,10 @@ let horloge = null;
 let vitesse = 1;
 let periode = null;           // { debut, fin, titre }
 let traceP = null;            // reponse de /api/trace
-let pointsTrace = [];         // [[lon, lat], ...]
+let pointsTrace = [];         // [[lon, lat], ...] coupes par null aux trous de positions
+let rangTrace = [];           // point i de traceP -> son rang dans pointsTrace
 let capsTrace = [];           // route GPS, null si inconnue
+let ecartTrace = ECART_MS;    // trou de la trace : au-dela, position inconnue
 let fenetre = null;           // { debut, fin, longueur, pas, s: { champ: { ts, v } } }
 let fenetreDemandee = null;   // { debut, fin, controle }
 let fenetreRepos = 0;         // apres une erreur, pas de nouvelle demande avant (mur)
@@ -180,7 +182,9 @@ async function choisirPeriode(debut, fin, titre) {
   horloge.choisirVitesse(vitesse, performance.now());
   traceP = null;
   pointsTrace = [];
+  rangTrace = [];
   capsTrace = [];
+  ecartTrace = ECART_MS;
   fenetre = null;
   fenetreRepos = 0;
   photo = null;
@@ -218,14 +222,22 @@ async function chargerTrace(gen) {
   }
   if (gen !== generation || !d || !Array.isArray(d.ts)) return;
   traceP = d;
-  pointsTrace = d.ts.map((_, i) => [d.lon[i], d.lat[i]]);
+  // trou : plus de 3 pas habituels (la trace est decimee) et jamais moins de ECART_MS
+  ecartTrace = Math.max(ECART_MS, 3 * pasMedian(d.ts));
+  pointsTrace = [];
+  rangTrace = [];
+  d.ts.forEach((ts, i) => {
+    if (i && ts - d.ts[i - 1] > ecartTrace) pointsTrace.push(null);
+    rangTrace.push(pointsTrace.length);
+    pointsTrace.push([d.lon[i], d.lat[i]]);
+  });
   capsTrace = d.cap.map((c) => (typeof c === "number" && c >= 0 ? c : null));
   vue.carte.traceComplete(pointsTrace);
   vue.carte.cadrer(pointsTrace);
   if (!pointsTrace.length) texte($("etat-rejeu"), "Aucune position GPS sur cette période.");
   // l'horloge, pas encore touchee, part de la premiere position
   const mur = performance.now();
-  if (pointsTrace.length && !horloge.enLecture && horloge.instant(mur) === periode.debut) {
+  if (d.ts.length && !horloge.enLecture && horloge.instant(mur) === periode.debut) {
     horloge.sauter(d.ts[0], mur);
   }
   dernierParcours = -Infinity;
@@ -297,7 +309,8 @@ function demanderFenetre(t, mur) {
       for (const champ of CHAMPS_FENETRE) {
         const d = r && r[champ];
         if (!d) { s[champ] = { ts: [], v: [] }; continue; }
-        s[champ] = { ts: d.ts, v: d.moy };
+        // route GPS invalide (-1) : un trou, ni interpolee ni tenue
+        s[champ] = { ts: d.ts, v: champ === "gps.cap" ? d.moy.map((c) => (c >= 0 ? c : null)) : d.moy };
       }
       fenetre = { debut: b.debut, fin: b.fin, longueur: b.longueur,
         pas: Math.ceil((b.fin - b.debut + 1) / FENETRE_POINTS), s };
@@ -367,10 +380,10 @@ function etatA(t) {
     }
     const tsGps = tsAvant("gps.lat");
     if (tsGps !== null) {
-      const route = tenue("gps.cap");
+      // route : null si la mesure d'avant est invalide ; tenue si celle d'apres l'est
+      const route = interpolerCap(s["gps.cap"].ts, s["gps.cap"].v, t, ecart);
       d.set("gps", { t: "gps", ts: tsGps, fix: (tenue("gps.fix") ?? 0) >= 0.5 ? 1 : 0,
-        lat: val("gps.lat"), lon: val("gps.lon"), vit: val("gps.vit") ?? 0,
-        cap: route === null || route < 0 ? -1 : interpolerCap(s["gps.cap"].ts, s["gps.cap"].v, t, ecart) });
+        lat: val("gps.lat"), lon: val("gps.lon"), vit: val("gps.vit") ?? 0, cap: route ?? -1 });
     }
     const tsVit = tsAvant("vitesse.ms");
     if (tsVit !== null) {
@@ -395,17 +408,38 @@ function etatA(t) {
   return d;
 }
 
-/* Position et cap du bateau : mesures fines, sinon la trace entiere */
+function pasMedian(ts) {
+  if (ts.length < 2) return 0;
+  const pas = [];
+  for (let i = 1; i < ts.length; i++) pas.push(ts[i] - ts[i - 1]);
+  pas.sort((a, b) => a - b);
+  return pas[pas.length >> 1];
+}
+
+/* Trou de mesures de la fenetre : au-dela, la derniere position n'est plus celle du bateau */
+function ecartFenetre() {
+  return fenetre ? Math.max(ECART_MS, 3 * fenetre.pas) : ECART_MS;
+}
+
+/* Position et cap du bateau : mesures fines, sinon la trace entiere. Dans un trou de
+ * positions (fix perdu, ou plus de mesure depuis plus que l'ecart permis), position null :
+ * la carte montre le bateau perdu a sa derniere position, comme le direct. */
 function bateauA(t, etat) {
   const g = etat.get("gps"), imu = etat.get("imu");
   let position = null, cap = null;
-  if (g && g.fix && typeof g.lat === "number" && typeof g.lon === "number") {
-    position = { lat: g.lat, lon: g.lon };
-    if (g.cap >= 0) cap = g.cap;
-  } else if (traceP && traceP.ts.length) {
-    position = { lat: interpoler(traceP.ts, traceP.lat, t), lon: interpoler(traceP.ts, traceP.lon, t) };
-    const route = interpolerCap(traceP.ts, capsTrace, t);
-    if (route !== null) cap = route;
+  if (g) {
+    if (g.fix && typeof g.lat === "number" && typeof g.lon === "number" && t - g.ts <= ecartFenetre()) {
+      position = { lat: g.lat, lon: g.lon };
+      if (g.cap >= 0) cap = g.cap;
+    }
+  } else if (traceP) {
+    const ts = traceP.ts;
+    const i = indice(ts, t);
+    const suite = i >= 0 && i + 1 < ts.length && ts[i + 1] - ts[i] <= ecartTrace;
+    if (i >= 0 && (suite || t - ts[i] <= ecartTrace)) {
+      position = { lat: interpoler(ts, traceP.lat, t, ecartTrace), lon: interpoler(ts, traceP.lon, t, ecartTrace) };
+      cap = interpolerCap(ts, capsTrace, t, ecartTrace);
+    }
   }
   if (imu && typeof imu.cap === "number" && t - imu.ts < IMU_FRAIS_MS) cap = imu.cap / 100;
   return { position, cap };
@@ -431,7 +465,8 @@ function dessiner() {
     vue.carte.bateau(position, cap);
     if (traceP && (!horloge.enLecture || mur - dernierParcours >= PERIODE_PARCOURS_MS)) {
       dernierParcours = mur;
-      const fait = pointsTrace.slice(0, indice(traceP.ts, t) + 1);
+      const i = indice(traceP.ts, t);
+      const fait = i < 0 ? [] : pointsTrace.slice(0, rangTrace[i] + 1);
       if (position && fait.length) fait.push([position.lon, position.lat]);
       vue.carte.trace(fait);
     }

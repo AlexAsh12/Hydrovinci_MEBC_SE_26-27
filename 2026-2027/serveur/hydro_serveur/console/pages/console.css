@@ -215,6 +215,10 @@ button.lien:hover { text-decoration: underline; }
   grid-template-areas: "carte instruments" "courbes courbes";
 }
 .grille-historique .courbes { grid-area: courbes; }
+/* carte a hauteur fixe (pas etiree par les instruments) : son centre, ou "Centrer" met le
+ * bateau, reste dans la partie visible de l'ecran */
+.grille-historique .panneau-carte { align-self: start; height: min(60vh, 34rem); }
+.grille-historique .panneau-carte .carte { min-height: 0; height: 100%; }
 .courbes .outils { gap: 0.6em; flex-wrap: wrap; }
 .courbes .outils h2 { flex: 1; }
 .courbes .aide { display: block; color: var(--doux); margin-bottom: 0.4em; }

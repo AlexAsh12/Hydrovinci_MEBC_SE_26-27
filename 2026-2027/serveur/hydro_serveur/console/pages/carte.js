@@ -4,7 +4,8 @@
  *   creerCarte(conteneur) -> { bateau(position, cap), trace(points), traceComplete(points),
  *                              cadrer(points), centrer() }
  *   position : { lat, lon } ou null (pas de position) ; cap en degres ou null ;
- *   points : [[lon, lat], ...] dans l'ordre du temps.
+ *   points : [[lon, lat], ...] dans l'ordre du temps ; un null coupe la ligne (trou de
+ *   positions : rien n'est dessine entre les deux bouts).
  *   trace : ligne pleine (direct : sortie en cours ; rejeu : parcours deja fait).
  *   traceComplete : ligne pale sous la trace (rejeu : toute la periode) ; [] l'efface.
  *   cadrer : montre tous les points et cesse de suivre le bateau (Centrer le refait suivre).
@@ -75,8 +76,15 @@ async function creerStyle() {
 }
 
 function geojson(points) {
-  if (points.length < 2) return { type: "FeatureCollection", features: [] };
-  return { type: "Feature", properties: {}, geometry: { type: "LineString", coordinates: points } };
+  const morceaux = [[]];
+  for (const p of points) {
+    if (p) morceaux[morceaux.length - 1].push(p);
+    else if (morceaux[morceaux.length - 1].length) morceaux.push([]);
+  }
+  const lignes = morceaux.filter((m) => m.length >= 2);
+  if (!lignes.length) return { type: "FeatureCollection", features: [] };
+  return { type: "Feature", properties: {},
+    geometry: { type: "MultiLineString", coordinates: lignes } };
 }
 
 /* Bouton "Centrer" : remet la carte sur le bateau et la fait suivre */
@@ -144,7 +152,7 @@ export function creerCarte(conteneur) {
     }
     if (aCadrer) {
       const b = new maplibregl.LngLatBounds();
-      for (const p of aCadrer) b.extend(p);
+      for (const p of aCadrer) if (p) b.extend(p);
       aCadrer = null;
       carte.fitBounds(b, { padding: 40, maxZoom: 17, duration: 0 });
     }
@@ -213,7 +221,7 @@ export function creerCarte(conteneur) {
       appliquer();
     },
     cadrer(montres) {
-      if (!montres.length) return;
+      if (!montres.some((p) => p)) return;
       aCadrer = montres;
       cadree = true;
       suivre = false;
