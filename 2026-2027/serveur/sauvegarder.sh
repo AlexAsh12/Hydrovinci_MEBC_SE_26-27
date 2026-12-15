@@ -3,7 +3,8 @@
 #   - complet.db : deux copies tournantes (complet-0.db et complet-1.db, selon la parite du
 #     jour) : elle est grosse et la carte SD petite ; les archives de la boite noire et le
 #     bateau gardent de toute facon les donnees brutes ;
-#   - public.db : une copie par jour de la semaine (public-1.db lundi ... public-7.db dimanche).
+#   - public.db et console.db (membres, passkeys, journal de la console) : une copie par jour
+#     de la semaine (public-1.db lundi ... public-7.db dimanche, idem console-N.db).
 # La copie est faite par VACUUM INTO : une seule lecture coherente, que les ecritures du
 # collecteur (toutes les 2 s) ne font pas recommencer, au contraire de .backup. Elle est
 # ecrite dans un fichier .tmp puis renommee : une sauvegarde interrompue n'abime jamais la
@@ -16,7 +17,7 @@ PARITE=$(( $(date +%s) / 86400 % 2 ))
 JOUR=$(date +%u)
 ECHEC=0
 
-for nom in complet public; do
+for nom in complet public console; do
     base="$DONNEES/$nom/$nom.db"
     if [ ! -f "$base" ]; then
         echo "$nom : pas de base ($base), rien a sauvegarder"
@@ -42,7 +43,10 @@ for nom in complet public; do
         continue
     fi
     rm -f "$dest.tmp"   # VACUUM INTO refuse d'ecrire dans un fichier qui existe
-    if ! sqlite3 "$base" "VACUUM INTO '$dest.tmp'"; then
+    # console.db : lecture seule (groupe hydro-console, dossier en 2750 : on n'y ecrit jamais)
+    ro=""
+    [ "$nom" = console ] && ro=-readonly
+    if ! sqlite3 $ro "$base" "VACUUM INTO '$dest.tmp'"; then
         echo "$nom : copie en erreur, base non sauvegardee" >&2
         rm -f "$dest.tmp"
         ECHEC=1

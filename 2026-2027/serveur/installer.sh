@@ -6,9 +6,11 @@
 #   - Tailscale (meme reseau que le bateau)
 #   - Wi-Fi sans mise en veille, Bluetooth coupe, journaux limites
 #   - utilisateurs et groupes du serveur sol, avec une regle de pare-feu qui
-#     n'autorise le collecteur qu'a parler au bateau (BATEAU_TS) et en local
+#     n'autorise le collecteur et la console qu'a parler au bateau (BATEAU_TS) et en local
 #   - collecteur du serveur sol : code, environnement Python, configuration,
 #     dossiers de donnees, services systemd, sauvegarde quotidienne des bases
+#   - console d'equipe : service systemd (127.0.0.1:8081), section [console] de serveur.conf,
+#     publication HTTPS sur le reseau Tailscale par "tailscale serve" (jamais Funnel)
 #
 # Usage, depuis le depot :
 #   cd ~/Hydrovinci_MEBC_SE_26-27/2026-2027/serveur
@@ -150,6 +152,10 @@ done
 if ! id -u hydro-collecte >/dev/null 2>&1; then
     useradd --system --no-create-home --shell /usr/sbin/nologin --user-group hydro-collecte
 fi
+if ! id -u hydro-console >/dev/null 2>&1; then
+    useradd --system --no-create-home --shell /usr/sbin/nologin --user-group hydro-console
+fi
+usermod -aG hydro-complet,hydro-commandes,hydro-import hydro-console
 usermod -aG hydro-complet,hydro-commandes,hydro-import "$UTILISATEUR"
 
 echo "== Pare-feu"
@@ -196,10 +202,13 @@ table inet hydrovinci {
         meta skuid "hydro-collecte" oif lo accept
         meta skuid "hydro-collecte" ip daddr __BATEAU_TS__ tcp dport 80 accept
         meta skuid "hydro-collecte" drop
+        meta skuid "hydro-console" oif lo accept
+        meta skuid "hydro-console" ip daddr __BATEAU_TS__ tcp dport 80 accept
+        meta skuid "hydro-console" drop
     }
 }
 EOF
-sed -i "s/__BATEAU_TS__/$BATEAU_TS/" "$REGLES"
+sed -i "s/__BATEAU_TS__/$BATEAU_TS/g" "$REGLES"
 # Verification sur le fichier temporaire : /etc/nftables.conf (lu au demarrage) n'est
 # remplace que par des regles valides
 nft -c -f "$REGLES"
@@ -265,9 +274,14 @@ install -d -m 2770 -o hydro-collecte -g hydro-import "$D/import" "$D/import/refu
 # Certaines versions d'install oublient le bit setgid : on le force
 chmod 2750 "$D/complet" "$D/boite-noire" "$D/sauvegarde" "$D/public"
 chmod 2770 "$D/import" "$D/import/refuses"
+# Console : sa base (console.db) est a elle, le groupe hydro-console y donne la lecture a la
+# sauvegarde ; cartes : deposees a la main par root, en lecture seule pour la console
+install -d -m 2750 -o hydro-console -g hydro-console "$D/console"
+chmod 2750 "$D/console"
+install -d -m 0755 -o root -g root "$D/carte"
 
 install -m 0644 -o root -g root "$ICI"/systemd/hydro-collecteur.service \
-    "$ICI"/systemd/hydro-sauvegarde.service "$ICI"/systemd/hydro-sauvegarde.timer \
+    "$ICI"/systemd/hydro-console.service "$ICI"/systemd/hydro-sauvegarde.service "$ICI"/systemd/hydro-sauvegarde.timer \
     /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable --now hydro-collecteur hydro-sauvegarde.timer
@@ -282,6 +296,63 @@ else
         || echo "(pas encore connecte : ouvrir le lien ci-dessus, la Pi rejoindra le reseau des que ce sera fait)"
 fi
 
+echo "== Serveur sol : console d'equipe"
+# Apres Tailscale : la section [console] de serveur.conf prend le nom .ts.net de la Pi
+NOM_TS=$(tailscale status --json 2>/dev/null | python3 -c '
+import json, sys
+try:
+    print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))
+except Exception:
+    pass
+' 2>/dev/null || true)
+if [ -n "$NOM_TS" ] && ! printf '%s' "$NOM_TS" | grep -Eq '^[A-Za-z0-9.-]+$'; then
+    NOM_TS=""
+fi
+# Placeholder ecrit quand Tailscale n'est pas encore connecte : la console demarre mais
+# aucune connexion ne marche tant qu'il n'est pas remplace
+PLACEHOLDER=A-REMPLIR.ts.net
+ORIGINE_CONF=$(awk '/^\[/ { section = $0 } section == "[console]" && /^origine *=/ { print; exit }' "$CONF")
+CONSOLE_A_REMPLIR=0
+if [ -z "$ORIGINE_CONF" ]; then
+    # Section absente, ou presente sans origine (serveur.conf.exemple) : on ajoute les deux
+    # lignes, le reste du fichier n'est pas touche
+    if [ -n "$NOM_TS" ]; then
+        HOTE_CONSOLE=$NOM_TS
+    else
+        HOTE_CONSOLE=$PLACEHOLDER
+        CONSOLE_A_REMPLIR=1
+    fi
+    if grep -q '^\[console\]' "$CONF"; then
+        sed -i "/^\[console\]/a origine = https://$HOTE_CONSOLE\nrp_id = $HOTE_CONSOLE" "$CONF"
+    else
+        printf '\n[console]\norigine = https://%s\nrp_id = %s\n' "$HOTE_CONSOLE" "$HOTE_CONSOLE" >> "$CONF"
+    fi
+    if [ "$CONSOLE_A_REMPLIR" -eq 1 ]; then
+        sed -i "/^origine = https:\/\/$PLACEHOLDER\$/i # A REMPLIR : nom .ts.net de la Pi (tailscale status --json, Self.DNSName), origine et rp_id" "$CONF"
+    fi
+elif printf '%s' "$ORIGINE_CONF" | grep -q 'A-REMPLIR'; then
+    if [ -n "$NOM_TS" ]; then
+        sed -i -e "s|^origine *= *https://$PLACEHOLDER\$|origine = https://$NOM_TS|" \
+               -e "s|^rp_id *= *$PLACEHOLDER\$|rp_id = $NOM_TS|" \
+               -e "/^# A REMPLIR : nom .ts.net/d" "$CONF"
+    else
+        CONSOLE_A_REMPLIR=1
+    fi
+fi
+
+systemctl enable hydro-console
+systemctl restart hydro-console
+
+# Publication HTTPS sur le reseau Tailscale seulement (jamais "tailscale funnel")
+SERVE_OK=0
+if [ -n "$NOM_TS" ]; then
+    if SERVE_SORTIE=$(timeout 30 tailscale serve --bg --https=443 http://127.0.0.1:8081 </dev/null 2>&1); then
+        SERVE_OK=1
+    else
+        echo "$SERVE_SORTIE" >&2
+    fi
+fi
+
 [ -f /var/run/reboot-required ] && REDEMARRAGE=1
 
 echo
@@ -290,7 +361,32 @@ echo "  SSH reseau local : ssh $UTILISATEUR@$NOM"
 echo "  SSH Tailscale    : ssh $UTILISATEUR@$(tailscale ip -4 2>/dev/null || echo '<adresse Tailscale>')"
 echo "  Collecteur       : systemctl status hydro-collecteur"
 echo "  Commande         : PYTHONPATH=/opt/hydro-serveur /opt/hydro-serveur/venv/bin/python -m hydro_serveur.commande --config /etc/hydro-serveur/serveur.conf '{\"cmd\":\"etat\"}'"
+echo "  Console          : systemctl status hydro-console"
 echo "  $UTILISATEUR doit se reconnecter pour prendre ses nouveaux groupes (hydro-complet, hydro-commandes, hydro-import)"
+echo
+if [ "$CONSOLE_A_REMPLIR" -eq 1 ]; then
+    echo "A FAIRE : Tailscale n'est pas encore connecte, $CONF contient un nom a remplir."
+    echo "  Ouvrir le lien de connexion Tailscale, puis relancer sudo ./installer.sh (le nom est alors"
+    echo "  rempli tout seul), ou editer origine et rp_id dans la section [console] puis"
+    echo "  sudo systemctl restart hydro-console"
+fi
+if [ "$SERVE_OK" -eq 1 ]; then
+    echo "  Console (equipe) : https://$NOM_TS depuis un appareil du reseau Tailscale"
+else
+    echo "A FAIRE : la console n'est pas encore publiee sur le reseau Tailscale. Si le message ci-dessus"
+    echo "  parle de certificats HTTPS : les activer dans la console d'administration Tailscale"
+    echo "  (login.tailscale.com/admin/dns, section HTTPS Certificates), puis lancer :"
+    echo "    sudo tailscale serve --bg --https=443 http://127.0.0.1:8081"
+    echo "  Ne jamais utiliser tailscale funnel pour la console."
+fi
+echo
+echo "Premiere passkey : creer l'invitation du premier membre (code a usage unique) :"
+echo "  sudo -u hydro-console env PYTHONPATH=/opt/hydro-serveur /opt/hydro-serveur/venv/bin/python -m hydro_serveur.console.invitation --config $CONF --nom <prenom>"
+echo
+echo "Cartes : le serveur ne les telecharge pas. Sans elles la console a un fond uni. Copier"
+echo "  monde.pmtiles et zones.pmtiles dans $D/carte (root:root) depuis le PC :"
+echo "    scp monde.pmtiles zones.pmtiles $UTILISATEUR@$NOM:/tmp/ && sudo install -m 0644 -o root -g root /tmp/monde.pmtiles /tmp/zones.pmtiles $D/carte/"
+echo "  ou les fabriquer avec carte/preparer_carte.sh"
 if [ "$REDEMARRAGE" -eq 1 ]; then
     echo "Redemarrage necessaire pour finir : sudo reboot"
 fi

@@ -1,0 +1,31 @@
+[Unit]
+Description=Serveur sol : console d'equipe
+# Wants et non Requires : la console demarre meme collecteur arrete (elle repond alors
+# "collecteur injoignable"), et ne s'arrete pas avec lui. Le dossier /run/hydro-serveur
+# appartient au collecteur (RuntimeDirectory) : la console ne le declare pas, pour que son
+# arret n'efface pas le socket du collecteur.
+After=network-online.target tailscaled.service time-sync.target hydro-collecteur.service
+Wants=network-online.target hydro-collecteur.service
+
+[Service]
+User=hydro-console
+Group=hydro-console
+# complet : lecture de complet.db ; commandes : socket du collecteur ; import : depot des fichiers
+SupplementaryGroups=hydro-complet hydro-commandes hydro-import
+Environment=PYTHONPATH=/opt/hydro-serveur
+WorkingDirectory=/opt/hydro-serveur
+ExecStart=/opt/hydro-serveur/venv/bin/python -m hydro_serveur.console --config /etc/hydro-serveur/serveur.conf
+UMask=0027
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+# console.db et les fichiers deposes ; complet.db, public.db et carte restent en lecture seule
+ReadWritePaths=/var/lib/hydro-serveur/console /var/lib/hydro-serveur/import
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

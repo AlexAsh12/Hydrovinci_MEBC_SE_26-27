@@ -1,7 +1,7 @@
 import pytest
 from pathlib import Path
 
-from hydro_serveur.config import ErreurConfig, charger
+from hydro_serveur.config import ErreurConfig, charger, charger_console
 
 EXEMPLE = Path(__file__).parent.parent / "serveur.conf.exemple"
 
@@ -62,3 +62,29 @@ def test_fichier_pas_en_utf8(tmp_path):
     p.write_bytes(EXEMPLE.read_bytes().replace(b"prefixe = Batterie", b"prefixe = Batterie \xe9"))
     with pytest.raises(ErreurConfig, match="illisible"):
         charger(p)
+
+
+def test_exemple_sans_origine_est_une_erreur():
+    # R1 : la console refuse de demarrer sans [console] origine (l'installateur l'ajoute)
+    with pytest.raises(ErreurConfig, match="origine"):
+        charger_console(EXEMPLE)
+
+
+def test_exemple_console_decommente(tmp_path):
+    # La section [console] de l'exemple reste valide une fois ses lignes decommentees
+    lignes = []
+    dans_console = False
+    for ligne in EXEMPLE.read_text(encoding="utf-8").splitlines():
+        if ligne.startswith("["):
+            dans_console = ligne == "[console]"
+        elif dans_console and ligne.startswith("# ") and " = " in ligne.split("#", 1)[1]:
+            ligne = ligne[2:]
+        lignes.append(ligne)
+    p = tmp_path / "s.conf"
+    p.write_text("\n".join(lignes) + "\n", encoding="utf-8")
+    _, cfgc = charger_console(p)
+    assert cfgc.origine == "https://rpi-serveur.exemple.ts.net"
+    assert cfgc.rp_id == "rpi-serveur.exemple.ts.net"
+    assert cfgc.adresse == "127.0.0.1" and cfgc.port == 8081
+    assert cfgc.messages_prets == ("Rentre au ponton", "Ralentis", "Tout va bien ?")
+    assert cfgc.seuil_place_mo == 2000
