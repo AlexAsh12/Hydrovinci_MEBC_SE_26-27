@@ -258,3 +258,41 @@ def test_main_fichier(tmp_path, capsys):
     timer.cancel()
     sortie = capsys.readouterr().out
     assert sortie.count("\n") == 1 and "/flux" in sortie
+
+
+def test_boucle_pause_entre_passes():
+    async def scenario():
+        evs = [{"up": 0, "t": "imu", "roulis": 1}, {"up": 100, "t": "imu", "roulis": 2}]
+        sim = Simulateur(evs, vitesse=100, boucle=True)
+        heures = []
+        emettre = sim.emettre
+
+        async def espion(ev):
+            heures.append(time.monotonic())
+            await emettre(ev)
+        sim.emettre = espion
+        await sim.demarrer()
+        while len(heures) < 4:
+            await asyncio.sleep(0.01)
+        await sim.arreter()
+        assert heures[1] - heures[0] < 0.04           # meme passe : au rythme du fichier
+        assert heures[2] - heures[1] >= 0.04          # entre deux passes : vraie pause
+    executer(scenario)
+
+
+def test_boucle_fichier_degenere_ne_tourne_pas_a_vide():
+    async def scenario():
+        sim = Simulateur([{"up": 0, "t": "imu", "roulis": 1}], vitesse=100, boucle=True)
+        compte = 0
+        emettre = sim.emettre
+
+        async def espion(ev):
+            nonlocal compte
+            compte += 1
+            await emettre(ev)
+        sim.emettre = espion
+        await sim.demarrer()
+        await asyncio.sleep(0.5)
+        await sim.arreter()
+        assert 3 <= compte <= 15
+    executer(scenario)

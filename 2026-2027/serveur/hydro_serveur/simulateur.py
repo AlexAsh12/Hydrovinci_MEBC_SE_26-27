@@ -19,6 +19,7 @@ MAX_ENTETES = 8192        # taille maxi du bloc d'en-tetes
 MAX_CORPS = 300           # taille maxi du corps d'un POST
 TAILLE_FILE = 1000        # evenements en attente par client /flux avant abandon du client
 DELAI_REQUETE = 10.0      # secondes pour recevoir une requete complete
+PAUSE_MIN = 0.05          # secondes d'attente minimale entre deux passes en boucle
 SORTES_IGNOREES = {"session", "journal", "horloge"}
 
 
@@ -99,6 +100,8 @@ class Simulateur:
                 await self.emettre(ev)
             if not self._boucle:
                 return
+            # pause entre deux passes (1 s / vitesse, au moins PAUSE_MIN) : jamais de tour a vide
+            await asyncio.sleep(max(1.0 / self._vitesse, PAUSE_MIN))
 
     # --- serveur HTTP minimal ---
 
