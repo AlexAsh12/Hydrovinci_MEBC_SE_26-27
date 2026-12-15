@@ -38,10 +38,15 @@ ipv4_valide() {
     done
 }
 
-# Adresse du bateau ecrite dans la ligne "flux = http://<adresse>/flux" de [bateau]
+# Ligne "flux = http://<adresse>[:<port>]/flux" de [bateau], son adresse et son port
+flux_ligne() {
+    awk '/^\[/ { section = $0 } section == "[bateau]" && /^flux *=/ { print; exit }' "$1"
+}
 flux_hote() {
-    awk '/^\[/ { section = $0 } section == "[bateau]" && /^flux *=/ { print; exit }' "$1" |
-        sed -n 's|^flux *= *http://\([^/:[:space:]]*\)\(:[0-9]*\)\{0,1\}/.*$|\1|p'
+    flux_ligne "$1" | sed -n 's|^flux *= *http://\([^/:[:space:]]*\)\(:[0-9]*\)\{0,1\}/.*$|\1|p'
+}
+flux_port() {
+    flux_ligne "$1" | sed -n 's|^flux *= *http://[^/:[:space:]]*:\([0-9][0-9]*\)/.*$|\1|p'
 }
 
 if [ -n "${BATEAU_TS:-}" ]; then
@@ -54,8 +59,16 @@ if [ -n "${BATEAU_TS:-}" ]; then
     fi
 elif [ -f "$CONF" ]; then
     BATEAU_TS=$(flux_hote "$CONF")
+    PORT_CONF=$(flux_port "$CONF")
     if [ -z "$BATEAU_TS" ]; then
         echo "Adresse du bateau introuvable dans $CONF : relancer avec BATEAU_TS=100.x.y.z" >&2
+        exit 1
+    fi
+    # serveur.conf peut viser le bateau simule (127.0.0.1:8090) : ce n'est pas le bateau, le
+    # pare-feu ne doit pas le prendre pour lui
+    if [[ "$BATEAU_TS" == 127.* ]] || { [ -n "$PORT_CONF" ] && [ "$((10#$PORT_CONF))" -ne 80 ]; }; then
+        echo "$CONF vise $BATEAU_TS${PORT_CONF:+:$PORT_CONF}, pas le bateau (bateau simule ?) :" >&2
+        echo "relancer avec l'adresse Tailscale du bateau : sudo BATEAU_TS=100.x.y.z ./installer.sh" >&2
         exit 1
     fi
 else

@@ -1,6 +1,7 @@
 [Unit]
 Description=Serveur sol : collecteur
-After=network-online.target tailscaled.service
+# time-sync.target : la Pi 4 n'a pas d'horloge sur pile, et le direct est date par la sienne
+After=network-online.target tailscaled.service time-sync.target
 Wants=network-online.target
 
 [Service]
