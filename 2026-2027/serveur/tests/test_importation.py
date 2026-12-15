@@ -188,3 +188,69 @@ def test_reconstruction_depuis_archive_sha8(tmp_path):
         r = importer(neuve, sha8, arch, 0)
         assert r.statut == "importe" and len(lire(neuve, 0, 2**62, ["imu"])) == 10
         assert fichiers(neuve)[0]["nom"] == sha8.name and len(list(arch.iterdir())) == 2
+
+
+def boite_abimee(**options) -> list[dict]:
+    """Boite synthetique avec des lignes abimees de toutes les facons connues."""
+    lignes = boite_synthetique(**options)
+    lignes[1]["roulis"] = [1, 2]           # liste dans une colonne numerique (imu a up0 + 200)
+    lignes[3]["roulis"] = 10**30           # entier trop grand pour sqlite (imu a up0 + 400)
+    lignes[4]["ts"] = "x"                  # ts mal forme : retire, la ligne reste
+    lignes.append({"up": 10**30, "t": "imu", "roulis": 7})   # up hors limites : ligne ignoree
+    lignes.append({"up": lignes[0]["up"] + 100, "t": "x\ud800"})   # t que sqlite ne sait pas ecrire
+    return lignes
+
+
+def test_ligne_abimee_ne_bloque_pas_le_voisin(tmp_path, caplog):   # R23
+    with closing(ouvrir(tmp_path / "c.db")) as c:
+        r1 = importer(c, ecrire_boite(tmp_path / "s", NOM,
+                                      boite_abimee(up0=1000, n=10, synchro=0, numero=1)),
+                      tmp_path / "arch", 0)
+        assert r1.statut == "a_dater"
+        # le voisin du meme allumage est synchronise : il date le premier, qui est reinsere
+        voisin = boite_synthetique(up0=3000, n=10, numero=2)
+        voisin[2]["ts"] = "x"
+        r2 = importer(c, ecrire_boite(tmp_path / "s", NOM2, voisin), tmp_path / "arch", 0)
+        assert r2.statut == "importe"
+        assert [f["a_dater"] for f in fichiers(c)] == [False, False]
+        imu = {e["ts"]: e for e in lire(c, 0, 2**62, ["imu"])}
+        assert len(imu) == 20
+        assert "roulis" not in imu[D + 1200] and "roulis" not in imu[D + 1400]
+        assert imu[D + 1600]["roulis"] == 2 and imu[D + 3200]["roulis"] == 0
+        for fid in (r1.fichier_id, r2.fichier_id):
+            assert c.execute("SELECT COUNT(*) FROM imu WHERE fichier_id = ?", (fid,)).fetchone()[0] == 10
+            assert c.execute("SELECT COUNT(*) FROM gps WHERE fichier_id = ?", (fid,)).fetchone()[0] == 10
+        assert fichiers(c)[0]["ts_fin"] == D + 3000
+        assert c.execute("SELECT COUNT(*) FROM evenements WHERE t != 'session'").fetchone()[0] == 0
+    # la ligne que sqlite refuse est sautee, un seul message pour le fichier
+    assert caplog.text.count("non enregistree") == 1
+    assert f"{NOM} : 1 ligne(s) non enregistree(s), la premiere : ValueError" in caplog.text
+
+
+def test_dater_un_fichier_abime(tmp_path):   # R23
+    with closing(ouvrir(tmp_path / "c.db")) as c:
+        r = importer(c, ecrire_boite(tmp_path / "s", NOM, boite_abimee(up0=1000, n=10, synchro=0)),
+                     tmp_path / "arch", 0)
+        assert r.statut == "a_dater"
+        assert dater(c, r.fichier_id, 1_797_100_000_000, tmp_path / "arch") == [
+            (1_797_100_000_000, 1_797_100_000_000 + 2000)]
+        imu = lire(c, 0, 2**62, ["imu"])
+        assert len(imu) == 10 and [e.get("roulis") for e in imu[:3]] == [None, None, 2]
+        assert len(lire(c, 0, 2**62, ["gps"])) == 10
+
+
+def test_a_dater_n_efface_jamais_le_direct(tmp_path):
+    with closing(ouvrir(tmp_path / "c.db")) as c:
+        with c:
+            inserer(c, [{"t": "imu", "ts": 1200, "roulis": 99},
+                        {"t": "imu", "ts": D + 1200, "roulis": 98}], "direct")
+        r = importer(c, ecrire_boite(tmp_path / "s", NOM, boite_synthetique(up0=1000, synchro=0)),
+                     tmp_path / "arch", 0)
+        assert r.statut == "a_dater"
+        assert sorted(e["roulis"] for e in lire(c, 0, 2**62, ["imu"])) == [98, 99]
+        # reimport du meme fichier complete (remplace) : toujours a dater, le direct reste
+        r = importer(c, ecrire_boite(tmp_path / "t", NOM + ".gz",
+                                     boite_synthetique(up0=1000, n=20, synchro=0), gz=True),
+                     tmp_path / "arch", 0)
+        assert r.statut == "a_dater"
+        assert sorted(e["roulis"] for e in lire(c, 0, 2**62, ["imu"])) == [98, 99]

@@ -5,9 +5,11 @@ jamais modifie ni efface, l'import ne cree pas de doublon, et les lignes de
 la boite remplacent celles du direct sur la meme periode.
 """
 import hashlib
+import logging
 import os
 import re
 import shutil
+import sqlite3
 import zlib
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,6 +17,13 @@ from pathlib import Path
 from .base import effacer, effacer_fichier, inserer
 from .evenements import NOM_VALIDE, empreinte, lire_fichier, premiere_ligne
 from .horloge import InfoFichier, allumages, decalage_groupe, decalage_propre
+
+journal = logging.getLogger(__name__)
+
+# Erreurs propres a une ligne : elle est sautee. Une autre erreur (disque plein, base
+# verrouillee : sqlite3.OperationalError) arrete l'import et annule sa transaction.
+_ERREURS_DE_LIGNE = (ValueError, TypeError, OverflowError, sqlite3.InterfaceError,
+                     sqlite3.ProgrammingError, sqlite3.DataError, sqlite3.IntegrityError)
 
 
 class ErreurImport(Exception):
@@ -73,6 +82,21 @@ def _fiches(conn) -> list[InfoFichier]:
             for r in conn.execute("SELECT * FROM fichiers")]
 
 
+def _inserer_lignes(conn, evenements: list[dict], fichier_id: int, archive: str) -> None:
+    """Insere les lignes d'un fichier une par une : une ligne refusee est sautee sans arreter
+    les autres ni la transaction ; un seul message par fichier."""
+    sautees, premiere = 0, None
+    for ev in evenements:
+        try:
+            inserer(conn, [ev], "boite", fichier_id)
+        except _ERREURS_DE_LIGNE as e:
+            sautees += 1
+            premiere = premiere or e
+    if sautees:
+        journal.warning("%s : %d ligne(s) non enregistree(s), la premiere : %s : %s",
+                        archive, sautees, type(premiere).__name__, premiere)
+
+
 def _regrouper(conn, fichier_id: int, forces: set[int], dossier_archive: Path):
     """Recalcule l'heure du groupe (allumage) du fichier et reecrit ce qui a change.
 
@@ -97,7 +121,7 @@ def _regrouper(conn, fichier_id: int, forces: set[int], dossier_archive: Path):
         ts_min = min(e["ts"] for e in evenements)
         ts_max = max(e["ts"] for e in evenements)
         effacer(conn, ts_min, ts_max, source="direct")
-        inserer(conn, evenements, "boite", f.id)
+        _inserer_lignes(conn, evenements, f.id, ancien["archive"])
         conn.execute("UPDATE fichiers SET decalage = ?, origine = ?, ts_debut = ?, ts_fin = ? "
                      "WHERE id = ?", (decalage, origine, ts_min, ts_max, f.id))
         plages.append((ts_min, ts_max))

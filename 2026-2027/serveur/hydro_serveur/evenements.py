@@ -8,13 +8,19 @@ from pathlib import Path
 
 NOM_VALIDE = re.compile(r"^boite_(\d{6})_[0-9-]+\.jsonl(\.gz)?$")
 SORTES_TYPEES = ("imu", "mouv", "vitesse", "gps", "bms", "temp", "power")
+MS_MAX = 2**53   # borne de up et ts (ms) : au-dela, plus une heure plausible ni un nombre exact
+
+
+def _ms(v) -> bool:
+    """Vrai pour un entier (pas un bool) de [0, MS_MAX[ : un up ou un ts utilisable."""
+    return isinstance(v, int) and not isinstance(v, bool) and 0 <= v < MS_MAX
 
 
 def lire_ligne(ligne: str | bytes) -> dict | None:
     """Objet JSON avec un champ "t" chaine, sinon None. Ne leve jamais."""
     try:
         obj = json.loads(ligne)
-    except ValueError:  # JSON casse ou octets non UTF-8 (UnicodeDecodeError en est un)
+    except (ValueError, RecursionError):  # JSON casse, octets non UTF-8, ou trop imbrique
         return None
     if isinstance(obj, dict) and isinstance(obj.get("t"), str):
         return obj
@@ -28,7 +34,9 @@ def _ouvrir(chemin: Path):
 
 
 def lire_fichier(chemin: Path) -> list[dict]:
-    """Evenements du fichier, dans l'ordre ; ignore les lignes abimees ou sans "up" entier.
+    """Evenements du fichier, dans l'ordre ; ignore les lignes abimees et celles dont "up"
+    n'est pas un entier de [0, MS_MAX[. Un "ts" qui n'en est pas un est retire, la ligne reste
+    (l'heure la redonne a partir de up).
 
     Un .gz tronque rend ce qui a pu etre lu.
     """
@@ -40,9 +48,11 @@ def lire_fichier(chemin: Path) -> list[dict]:
                 ev = lire_ligne(ligne)
                 if ev is None:
                     continue
-                up = ev.get("up")
-                if isinstance(up, int) and not isinstance(up, bool):
-                    evenements.append(ev)
+                if not _ms(ev.get("up")):
+                    continue
+                if "ts" in ev and not _ms(ev["ts"]):
+                    del ev["ts"]
+                evenements.append(ev)
     except (EOFError, OSError, zlib.error):
         pass
     return evenements

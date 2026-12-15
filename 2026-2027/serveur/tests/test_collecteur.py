@@ -8,7 +8,7 @@ import time
 import pytest
 from outils import boite_synthetique, ecrire_boite
 
-from hydro_serveur import collecteur, commande, evenements
+from hydro_serveur import base, collecteur, commande, evenements, importation
 from hydro_serveur.collecteur import Collecteur
 from hydro_serveur.commande import envoyer
 from hydro_serveur.config import Config
@@ -297,36 +297,48 @@ def test_import_dossier(tmp_path):
     executer(tmp_path, scenario)
 
 
-def test_boite_abimee_refusee_sans_bloquer_les_suivantes(tmp_path, caplog):   # R18
+def test_boite_refusee_sans_bloquer_les_suivantes(tmp_path, caplog, monkeypatch):   # R18, R23
+    # une erreur imprevue (un bug du serveur) sur un fichier le range dans refuses/ sans bloquer
+    # les suivants ; une valeur abimee dans un fichier ne l'empeche pas d'entrer (NULL, R23)
+    vraie = importation.importer
+
+    def importer(conn, chemin, *args):
+        if chemin.name.startswith(("boite_000001", "boite_000003")):
+            raise RuntimeError("bug du serveur")
+        return vraie(conn, chemin, *args)
+
+    monkeypatch.setattr(importation, "importer", importer)
+
     async def scenario(banc):
         dossier = banc.config.dossier_import
-        abimee = boite_synthetique()
-        abimee[1]["roulis"] = [1, 2]   # liste dans une colonne typee : sqlite refuse la ligne
-        ecrire_boite(dossier, NOM_BOITE, abimee)
+        ecrire_boite(dossier, NOM_BOITE, boite_synthetique())
         nom2 = "boite_000002_20261213-101010.jsonl"
-        ecrire_boite(dossier, nom2, boite_synthetique(up0=900_000, numero=2))
+        abimee = boite_synthetique(up0=900_000, numero=2)
+        abimee[1]["roulis"] = [1, 2]   # liste dans une colonne numerique
+        ecrire_boite(dossier, nom2, abimee)
         rep = await banc.cmd("importer")
         assert rep["ok"] is True
         par_nom = {r["nom"]: r for r in rep["resultats"]}
         assert set(par_nom) == {NOM_BOITE, nom2}
         assert par_nom[NOM_BOITE]["statut"] == "refuse"
-        assert par_nom[NOM_BOITE]["fichier_id"] is None and "list" in par_nom[NOM_BOITE]["erreur"]
+        assert par_nom[NOM_BOITE]["fichier_id"] is None
+        assert par_nom[NOM_BOITE]["erreur"] == "RuntimeError : bug du serveur"
         assert par_nom[nom2]["statut"] == "importe"
         restants = sorted(p.relative_to(dossier).as_posix()
                           for p in dossier.rglob("*") if p.is_file())
         assert restants == [f"refuses/{NOM_BOITE}"]
-        # rien du fichier abime en base : seul le second y est
+        # rien du fichier refuse en base ; le second y est, sa valeur abimee a NULL
         assert [f["nom"] for f in (await banc.cmd("fichiers"))["fichiers"]] == [nom2]
-        assert banc.complet("SELECT COUNT(*), MIN(fichier_id) FROM imu") == [
-            (10, par_nom[nom2]["fichier_id"])]
+        assert banc.complet("SELECT COUNT(*), COUNT(roulis), MIN(fichier_id) FROM imu") == [
+            (10, 9, par_nom[nom2]["fichier_id"])]
         assert banc.complet("SELECT COUNT(*) FROM gps") == [(10,)]
         # la tache de fond passe aussi, sans lever
-        ecrire_boite(dossier, "boite_000003_20261214-101010.jsonl", abimee)
+        ecrire_boite(dossier, "boite_000003_20261214-101010.jsonl", boite_synthetique())
         assert await banc.col.importer_dossier(attendre_stable=True) == []
         resultats = await banc.col.importer_dossier(attendre_stable=True)
         assert [r["statut"] for r in resultats] == ["refuse"]
     executer(tmp_path, scenario)
-    assert f"import de {NOM_BOITE}" in caplog.text and "ProgrammingError" in caplog.text
+    assert f"import de {NOM_BOITE}" in caplog.text and "RuntimeError" in caplog.text
 
 
 def test_lien_relance_apres_une_erreur(tmp_path, caplog, monkeypatch):   # R19
@@ -429,7 +441,19 @@ def test_dater_et_sorties(tmp_path):
     executer(tmp_path, scenario)
 
 
-def test_evenement_abime_ne_perd_pas_le_lot(tmp_path, caplog):   # R17
+def test_evenement_abime_ne_perd_pas_le_lot(tmp_path, caplog, monkeypatch):   # R17, R23
+    # une valeur abimee est ecrite NULL (R23) ; un evenement que l'ecriture refuse malgre tout
+    # ("boum" ici) est journalise et abandonne sans faire perdre le reste du lot (R17)
+    vraie = base.inserer
+
+    def inserer(conn, evenements, *args, **options):
+        evenements = list(evenements)
+        if any(ev.get("t") == "boum" for ev in evenements):
+            raise RuntimeError("ecriture refusee")
+        return vraie(conn, evenements, *args, **options)
+
+    monkeypatch.setattr(base, "inserer", inserer)
+
     async def scenario(banc):
         r = await banc.client("complet")
         rp = await banc.client("public")
@@ -438,6 +462,7 @@ def test_evenement_abime_ne_perd_pas_le_lot(tmp_path, caplog):   # R17
         await banc.sim.emettre({"t": "imu", "roulis": 1})
         await banc.sim.emettre({"t": "imu", "roulis": [1, 2]})        # liste dans une colonne typee
         await banc.sim.emettre({"t": "bms", "id": {"x": 1}, "temps": [250]})   # id inutilisable
+        await banc.sim.emettre({"t": "boum"})
         await banc.sim.emettre({"t": "imu", "roulis": 3})
         await banc.sim.emettre(GPS)
         await lire_jusqua(r, lambda ev: ev["t"] == "gps")
@@ -445,8 +470,10 @@ def test_evenement_abime_ne_perd_pas_le_lot(tmp_path, caplog):   # R17
         # le filtre public garde l'imu abime sans sa valeur inutilisable
         assert [ev.get("roulis") for ev in lus if ev["t"] == "imu"] == [1, None, 3]
         await banc.col.vider()
-        assert banc.complet("SELECT roulis FROM imu ORDER BY rowid") == [(1,), (3,)]
+        assert banc.complet("SELECT roulis FROM imu ORDER BY rowid") == [(1,), (None,), (3,)]
         assert banc.complet("SELECT COUNT(*) FROM gps") == [(1,)]
+        assert banc.complet("SELECT COUNT(*) FROM bms") == [(1,)]
+        assert banc.complet("SELECT COUNT(*) FROM evenements WHERE t = 'boum'") == [(0,)]
         assert banc.public("SELECT roulis FROM imu ORDER BY rowid") == [(1,), (None,), (3,)]
         assert banc.public("SELECT COUNT(*) FROM gps") == [(1,)]
         assert (await banc.cmd("etat"))["ok"] is True

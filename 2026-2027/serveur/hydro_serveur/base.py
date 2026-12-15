@@ -5,6 +5,7 @@ d'un `with conn:`. Un seul processus (le collecteur) ecrit ; les autres
 lisent avec ouvrir_lecture (WAL).
 """
 import json
+import math
 import sqlite3
 from pathlib import Path
 from typing import Iterable
@@ -18,7 +19,11 @@ COLONNES = {
     "temp": ("sondes",),
     "power": ("mv", "ma", "mw"),
 }
-LISTES = frozenset({"cellules", "temps", "sondes"})  # gardees en texte JSON
+# Type des colonnes : LISTES (gardees en texte JSON), TEXTES (chaines) ; toutes les autres
+# sont numeriques. inserer ecrit NULL a la place d'une valeur d'un autre type (R23).
+LISTES = frozenset({"cellules", "temps", "sondes"})
+TEXTES = frozenset({"src", "heure"})
+ENTIER_MIN, ENTIER_MAX = -2**63, 2**63 - 1   # entiers que sqlite sait garder
 
 _TABLES_DONNEES = (*COLONNES, "evenements")
 
@@ -71,30 +76,70 @@ def ouvrir_lecture(chemin: Path) -> sqlite3.Connection:
     return conn
 
 
+def _texte(v) -> bool:
+    """Vrai pour une chaine que sqlite peut ecrire (UTF-8 valide : pas de demi-paire seule)."""
+    if not isinstance(v, str):
+        return False
+    try:
+        v.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _json(v, **options) -> str | None:
+    """Texte JSON de v, ou None s'il ne s'ecrit pas (NaN, infini, objet, chaine invalide...)."""
+    try:
+        texte = json.dumps(v, allow_nan=False, **options)
+    except (TypeError, ValueError, RecursionError):
+        return None
+    return texte if _texte(texte) else None
+
+
+def _valeur(colonne: str, v):
+    """Valeur a ecrire dans une colonne typee, ou None si v n'a pas le type de la colonne."""
+    if colonne in LISTES:
+        return _json(v) if isinstance(v, list) else None
+    if colonne in TEXTES:
+        return v if _texte(v) else None
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, int):
+        return v if ENTIER_MIN <= v <= ENTIER_MAX else None
+    if isinstance(v, float):
+        return v if math.isfinite(v) else None
+    return None
+
+
 def inserer(conn, evenements: Iterable[dict], source: str, fichier_id: int | None = None) -> int:
-    """Insere les evenements ; rend leur nombre. Sans "ts" : ValueError."""
+    """Insere les evenements ; rend leur nombre.
+
+    Ne leve pas sur une valeur mal formee (R23) : une colonne numerique ne prend qu'un nombre
+    fini (pas un bool, entier dans les limites de sqlite), une colonne de texte une chaine, une
+    colonne de liste une liste ; sinon elle reste NULL. Dans la table evenements, une cle dont
+    la valeur ne s'ecrit pas en JSON est retiree. Sans "ts" entier ou sans "t" chaine (ce qui
+    identifie l'evenement) : ValueError.
+    """
     n = 0
     for ev in evenements:
-        if "ts" not in ev:
-            raise ValueError(f"evenement sans ts : {ev!r}")
-        t = ev["t"]
+        ts, t = ev.get("ts"), ev.get("t")
+        if (not isinstance(ts, int) or isinstance(ts, bool)
+                or not ENTIER_MIN <= ts <= ENTIER_MAX):
+            raise ValueError(f"evenement sans ts entier : {ev!r}")
+        if not _texte(t):
+            raise ValueError(f"evenement sans t : {ev!r}")
         if t in COLONNES:
             cols = COLONNES[t]
-            valeurs = []
-            for c in cols:
-                v = ev.get(c)
-                if c in LISTES and v is not None:
-                    v = json.dumps(v)
-                valeurs.append(v)
             conn.execute(
                 f"INSERT INTO {t} (ts, source, fichier_id, {', '.join(cols)}) "
                 f"VALUES (?, ?, ?, {', '.join('?' * len(cols))})",
-                (ev["ts"], source, fichier_id, *valeurs))
+                (ts, source, fichier_id, *(_valeur(c, ev.get(c)) for c in cols)))
         else:
-            corps = {k: v for k, v in ev.items() if k not in ("ts", "up")}
+            corps = {k: v for k, v in ev.items()
+                     if k not in ("ts", "up") and _json({k: v}, ensure_ascii=False) is not None}
             conn.execute(
                 "INSERT INTO evenements (ts, source, fichier_id, t, json) VALUES (?, ?, ?, ?, ?)",
-                (ev["ts"], source, fichier_id, t,
+                (ts, source, fichier_id, t,
                  json.dumps(corps, ensure_ascii=False, separators=(",", ":"))))
         n += 1
     return n

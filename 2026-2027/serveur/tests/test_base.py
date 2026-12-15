@@ -87,3 +87,48 @@ def test_effacer_bornes_incluses_et_evenements(tmp_path):
                         {"t": "hb", "ts": 21}], "direct")
             effacer(c, 10, 20)
         assert [e["ts"] for e in lire(c, 0, 100)] == [21]
+
+
+def test_valeurs_mal_typees_mises_a_null(tmp_path):   # R23
+    ev = [
+        {"t": "imu", "ts": 1, "roulis": True, "tangage": 2**63, "cap": float("nan"),
+         "precision": "3", "incertitude": [1]},
+        {"t": "imu", "ts": 2, "roulis": -2**63, "tangage": 2**63 - 1, "cap": 1.5,
+         "precision": float("inf"), "incertitude": {"a": 1}},
+        {"t": "gps", "ts": 3, "fix": 1, "lat": "45.8", "lon": 9.0, "vit": 10**400, "heure": 12},
+        {"t": "vitesse", "ts": 4, "src": "gps\ud800", "ms": 2.0, "sigma": float("-inf")},
+        {"t": "bms", "ts": 5, "id": False, "ok": 1, "cellules": "3300", "temps": [float("nan")]},
+        {"t": "bms", "ts": 6, "id": 2, "cellules": {"a": 1}, "temps": [10**400, 251]},
+        {"t": "temp", "ts": 7, "sondes": [{"rom": "28AA", "c": 2500, "nom": "Batterie \u00e9"}]},
+    ]
+    with closing(ouvrir(tmp_path / "c.db")) as c:
+        with c:
+            assert inserer(c, ev, "direct") == 7
+        assert lire(c, 0, 10) == [
+            {"t": "imu", "ts": 1},
+            {"t": "imu", "ts": 2, "roulis": -2**63, "tangage": 2**63 - 1, "cap": 1.5},
+            {"t": "gps", "ts": 3, "fix": 1, "lon": 9.0},
+            {"t": "vitesse", "ts": 4, "ms": 2.0},
+            {"t": "bms", "ts": 5, "ok": 1},
+            {"t": "bms", "ts": 6, "id": 2, "temps": [10**400, 251]},
+            ev[6],
+        ]
+
+
+def test_evenement_libre_garde_ce_qui_se_represente(tmp_path):   # R23
+    ev = {"t": "sim", "ts": 1, "up": 5, "ok": 1, "nan": float("nan"), "objet": object(),
+          "texte": "a\ud800", "\ud800": 1, "accent": "\u00e9", "grand": 10**30,
+          "liste": [1, float("inf")]}
+    with closing(ouvrir(tmp_path / "c.db")) as c:
+        with c:
+            assert inserer(c, [ev], "direct") == 1
+        assert lire(c, 0, 10) == [{"t": "sim", "ts": 1, "ok": 1, "accent": "\u00e9", "grand": 10**30}]
+
+
+def test_ts_ou_t_inutilisable_refuse(tmp_path):
+    with closing(ouvrir(tmp_path / "c.db")) as c:
+        for ev in ({"t": "imu", "ts": "1"}, {"t": "imu", "ts": True}, {"t": "imu", "ts": 1.5},
+                   {"t": "imu", "ts": 2**63}, {"t": 5, "ts": 1}, {"t": "x\ud800", "ts": 1},
+                   {"ts": 1}):
+            with pytest.raises(ValueError):
+                inserer(c, [ev], "direct")
