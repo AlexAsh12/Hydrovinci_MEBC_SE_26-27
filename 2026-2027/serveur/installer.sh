@@ -23,15 +23,46 @@ if [ "$(id -u)" -ne 0 ]; then
     exit 1
 fi
 
-BATEAU_TS=${BATEAU_TS:-100.117.22.0}
+CONF=/etc/hydro-serveur/serveur.conf
 ICI=$(cd "$(dirname "$0")" && pwd)
 UTILISATEUR=${SUDO_USER:-hydrovinci}
 NOM=$(hostname)
 REDEMARRAGE=0
 
-# Cette valeur finit dans les regles nftables : on n'accepte qu'une adresse IPv4
-if ! printf '%s' "$BATEAU_TS" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$'; then
-    echo "BATEAU_TS n'est pas une adresse IPv4 : $BATEAU_TS" >&2
+# Cette adresse finit dans les regles nftables : IPv4 stricte, chaque nombre de 0 a 255
+ipv4_valide() {
+    printf '%s' "$1" | grep -Eq '^[0-9]{1,3}(\.[0-9]{1,3}){3}$' || return 1
+    local octet
+    for octet in $(printf '%s' "$1" | tr '.' ' '); do
+        [ "$((10#$octet))" -le 255 ] || return 1
+    done
+}
+
+# Adresse du bateau ecrite dans la ligne "flux = http://<adresse>/flux" de [bateau]
+flux_hote() {
+    awk '/^\[/ { section = $0 } section == "[bateau]" && /^flux *=/ { print; exit }' "$1" |
+        sed -n 's|^flux *= *http://\([^/:[:space:]]*\)\(:[0-9]*\)\{0,1\}/.*$|\1|p'
+}
+
+if [ -n "${BATEAU_TS:-}" ]; then
+    if [ -f "$CONF" ]; then
+        HOTE_CONF=$(flux_hote "$CONF")
+        if [ "$HOTE_CONF" != "$BATEAU_TS" ]; then
+            echo "ATTENTION : $CONF est conserve tel quel (flux sur '${HOTE_CONF:-?}'), pas sur $BATEAU_TS :" >&2
+            echo "            a corriger a la main pour que le collecteur joigne le bateau" >&2
+        fi
+    fi
+elif [ -f "$CONF" ]; then
+    BATEAU_TS=$(flux_hote "$CONF")
+    if [ -z "$BATEAU_TS" ]; then
+        echo "Adresse du bateau introuvable dans $CONF : relancer avec BATEAU_TS=100.x.y.z" >&2
+        exit 1
+    fi
+else
+    BATEAU_TS=100.117.22.0
+fi
+if ! ipv4_valide "$BATEAU_TS"; then
+    echo "L'adresse du bateau n'est pas une adresse IPv4 valide : $BATEAU_TS" >&2
     exit 1
 fi
 
@@ -110,7 +141,9 @@ usermod -aG hydro-complet,hydro-commandes,hydro-import "$UTILISATEUR"
 
 echo "== Pare-feu"
 # Table a part, sans "flush ruleset" : les regles de Tailscale restent en place
-cat > /etc/nftables.conf <<'EOF'
+REGLES=$(mktemp /etc/nftables.conf.XXXXXX)
+trap 'rm -f "$REGLES"' EXIT
+cat > "$REGLES" <<'EOF'
 #!/usr/sbin/nft -f
 table inet hydrovinci
 delete table inet hydrovinci
@@ -153,8 +186,11 @@ table inet hydrovinci {
     }
 }
 EOF
-sed -i "s/__BATEAU_TS__/$BATEAU_TS/" /etc/nftables.conf
-nft -c -f /etc/nftables.conf
+sed -i "s/__BATEAU_TS__/$BATEAU_TS/" "$REGLES"
+# Verification sur le fichier temporaire : /etc/nftables.conf (lu au demarrage) n'est
+# remplace que par des regles valides
+nft -c -f "$REGLES"
+install -m 0644 -o root -g root "$REGLES" /etc/nftables.conf
 nft -f /etc/nftables.conf
 systemctl enable nftables
 
@@ -197,9 +233,13 @@ fi
 
 # Configuration : jamais ecrasee, l'equipe peut l'avoir modifiee
 install -d -m 0755 -o root -g root /etc/hydro-serveur
-if [ ! -f /etc/hydro-serveur/serveur.conf ]; then
-    install -m 0644 -o root -g root "$ICI/serveur.conf.exemple" /etc/hydro-serveur/serveur.conf
-    sed -i "s|^flux *=.*|flux = http://$BATEAU_TS/flux|" /etc/hydro-serveur/serveur.conf
+if [ ! -f "$CONF" ]; then
+    install -m 0644 -o root -g root "$ICI/serveur.conf.exemple" "$CONF"
+    sed -i "s|^flux *=.*|flux = http://$BATEAU_TS/flux|" "$CONF"
+    if ! grep -qx "flux = http://$BATEAU_TS/flux" "$CONF"; then
+        echo "La ligne flux de $CONF n'a pas pris l'adresse $BATEAU_TS : verifier serveur.conf.exemple" >&2
+        exit 1
+    fi
 fi
 
 # Donnees : le bit setgid (2 en tete) donne aux bases le groupe du dossier, lisible par
