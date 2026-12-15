@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Vérification de horloge.js</title>
+<style>
+  body { font: 15px/1.4 system-ui, sans-serif; margin: 2em; }
+  #resultat { font-size: 2em; font-weight: 700; }
+  .ok { color: #1f8a4c; }
+  .ko { color: #c92a2a; }
+  li { font-family: ui-monospace, monospace; }
+</style>
+</head>
+<body>
+<h1>Vérification de horloge.js</h1>
+<p id="resultat">…</p>
+<ul id="ecarts"></ul>
+<p id="compte"></p>
+<script type="module">
+  import { Horloge, capMoyen, indice, interpoler, interpolerCap, ecartCap, VITESSES } from "../horloge.js";
+
+  const ecarts = [];
+  let n = 0;
+  function egal(nom, obtenu, attendu, tolerance = 1e-9) {
+    n++;
+    const ok = attendu === null || typeof attendu !== "number"
+      ? obtenu === attendu
+      : typeof obtenu === "number" && Math.abs(obtenu - attendu) <= tolerance;
+    if (!ok) ecarts.push(`${nom} : obtenu ${JSON.stringify(obtenu)}, attendu ${JSON.stringify(attendu)}`);
+  }
+
+  // interpoler
+  const ts = [1000, 2000, 4000];
+  const v = [10, 20, 0];
+  egal("interpoler au milieu", interpoler(ts, v, 1500), 15);
+  egal("interpoler entre 2e et 3e", interpoler(ts, v, 3000), 10);
+  egal("interpoler pile sur une mesure", interpoler(ts, v, 2000), 20);
+  egal("interpoler pile sur la premiere", interpoler(ts, v, 1000), 10);
+  egal("interpoler pile sur la derniere", interpoler(ts, v, 4000), 0);
+  egal("interpoler avant la premiere (bornee)", interpoler(ts, v, 0), 10);
+  egal("interpoler apres la derniere (bornee)", interpoler(ts, v, 9999), 0);
+  egal("interpoler serie vide", interpoler([], [], 1500), null);
+  egal("interpoler une seule mesure, avant", interpoler([5000], [7], 1000), 7);
+  egal("interpoler une seule mesure, dessus", interpoler([5000], [7], 5000), 7);
+  egal("interpoler une seule mesure, apres", interpoler([5000], [7], 9000), 7);
+  egal("interpoler trou plus long qu'ecartMax : valeur d'avant", interpoler(ts, v, 3000, 1500), 20);
+  egal("interpoler sous ecartMax : interpolee", interpoler(ts, v, 1500, 1500), 15);
+  egal("interpoler voisin null : valeur d'avant", interpoler([0, 10], [4, null], 5), 4);
+
+  // indice
+  egal("indice avant", indice(ts, 999), -1);
+  egal("indice pile", indice(ts, 2000), 1);
+  egal("indice apres", indice(ts, 5000), 2);
+  egal("indice vide", indice([], 5), -1);
+
+  // cap par le plus court chemin
+  egal("ecartCap 350 -> 10", ecartCap(350, 10), 20);
+  egal("ecartCap 10 -> 350", ecartCap(10, 350), -20);
+  egal("ecartCap 0 -> 180", ecartCap(0, 180), 180);
+  egal("cap 350 -> 10 a mi-chemin passe par 0", interpolerCap([0, 1000], [350, 10], 500), 0);
+  egal("cap 350 -> 10 au quart", interpolerCap([0, 1000], [350, 10], 250), 355);
+  egal("cap 350 -> 10 aux trois quarts", interpolerCap([0, 1000], [350, 10], 750), 5);
+  egal("cap 10 -> 350 a mi-chemin passe par 0", interpolerCap([0, 1000], [10, 350], 500), 0);
+  egal("cap 10 -> 350 au quart", interpolerCap([0, 1000], [10, 350], 250), 5);
+  egal("cap 10 -> 350 aux trois quarts", interpolerCap([0, 1000], [10, 350], 750), 355);
+  egal("cap 90 -> 100", interpolerCap([0, 1000], [90, 100], 500), 95);
+  egal("cap avant la premiere", interpolerCap([0, 1000], [350, 10], -5), 350);
+  egal("cap apres la derniere", interpolerCap([0, 1000], [350, 10], 5000), 10);
+  egal("cap serie vide", interpolerCap([], [], 5), null);
+  egal("cap une seule mesure", interpolerCap([100], [42], 0), 42);
+  egal("cap en centiemes (tour 36000)", interpolerCap([0, 1000], [35000, 1000], 500, Infinity, 36000), 0);
+  egal("cap moyen d'une tranche qui passe par le nord", capMoyen(1, 180, 359), 0);
+  egal("cap moyen d'une tranche ordinaire", capMoyen(80, 90, 100), 90);
+  egal("cap moyen en centiemes", capMoyen(100, 18000, 35900, 36000), 0);
+
+  // horloge
+  const h = new Horloge(10000, 70000, 0);
+  egal("horloge au depart", h.instant(0), 10000);
+  egal("horloge en pause n'avance pas", h.instant(5000), 10000);
+  h.choisirVitesse(60, 0);
+  h.lire(1000);
+  egal("horloge x60 apres 0,5 s", h.instant(1500), 40000);
+  h.pause(1500);
+  egal("horloge en pause a 40 s", h.instant(9000), 40000);
+  h.lire(10000);
+  egal("horloge reprise x60 apres 0,25 s", h.instant(10250), 55000);
+  egal("horloge bornee a la fin", h.instant(20000), 70000);
+  egal("horloge finie", h.finie(20000), true);
+  h.lire(20000);
+  egal("lecture apres la fin : reprend au debut", h.instant(20000), 10000);
+  h.choisirVitesse(1, 20000);
+  egal("vitesse x1 apres 2 s", h.instant(22000), 12000);
+  h.sauter(65000, 22000);
+  egal("saut a un instant", h.instant(22000), 65000);
+  egal("lecture apres le saut", h.instant(23000), 66000);
+  h.sauter(999999, 23000);
+  egal("saut borne a la fin", h.instant(23000), 70000);
+  h.sauter(-5, 23000);
+  egal("saut borne au debut", h.instant(23000), 10000);
+  egal("vitesses proposees", VITESSES.join(","), "1,2,5,10,30,60");
+
+  const resultat = document.getElementById("resultat");
+  resultat.textContent = ecarts.length ? "ÉCARTS : " + ecarts.length : "OK";
+  resultat.className = ecarts.length ? "ko" : "ok";
+  for (const e of ecarts) {
+    const li = document.createElement("li");
+    li.textContent = e;
+    document.getElementById("ecarts").append(li);
+  }
+  document.getElementById("compte").textContent = n + " vérifications.";
+</script>
+</body>
+</html>

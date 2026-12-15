@@ -31,7 +31,8 @@
   <header class="entete">
     <span class="marque">Hydrovinci</span>
     <nav class="onglets" aria-label="Vues">
-      <button type="button" class="onglet actif" data-vue="direct">Direct</button>
+      <button type="button" class="onglet actif" data-vue="direct" aria-current="page">Direct</button>
+      <button type="button" class="onglet" data-vue="historique">Historique</button>
     </nav>
     <button id="bouton-deconnexion" type="button" class="discret">Se déconnecter</button>
   </header>
@@ -93,6 +94,65 @@
       </div>
     </div>
   </section>
+
+  <section id="vue-historique" class="vue" hidden>
+    <div class="panneau choix-periode">
+      <div class="sorties">
+        <h2>Sorties</h2>
+        <p id="etat-sorties" class="etat-commande" role="status"></p>
+        <button id="recharger-sorties" type="button" hidden>Réessayer</button>
+        <div class="liste-sorties">
+          <table id="table-sorties" hidden>
+            <thead><tr><th>Date</th><th>Nom</th><th>Durée</th><th>Distance</th><th>Vitesse max</th><th>Publiée</th></tr></thead>
+            <tbody id="corps-sorties"></tbody>
+          </table>
+        </div>
+      </div>
+      <form id="formulaire-periode" class="periode-libre">
+        <h2>Période libre</h2>
+        <label>Du <input id="periode-debut" type="datetime-local" required></label>
+        <label>au <input id="periode-fin" type="datetime-local" required></label>
+        <button class="principal" type="submit">Afficher</button>
+        <p id="etat-periode" class="etat-commande erreur" role="status"></p>
+      </form>
+    </div>
+
+    <div id="rejeu" class="pile" hidden>
+      <div class="panneau lecteur">
+        <div class="ligne">
+          <div><strong id="titre-periode"></strong> <small id="detail-periode" class="doux"></small></div>
+          <span id="etat-rejeu" class="etat-commande erreur" role="status"></span>
+        </div>
+        <div class="commandes-lecture">
+          <button id="bouton-lecture" type="button" class="principal" aria-pressed="false">▶ Lecture</button>
+          <div id="vitesses" class="choix" role="group" aria-label="Vitesse de lecture"></div>
+          <input id="curseur-temps" type="range" step="100" aria-label="Instant du rejeu">
+          <span id="instant-rejeu" class="instant"></span>
+        </div>
+        <div class="export">
+          <label for="sorte-export">Export CSV de la période :</label>
+          <select id="sorte-export">
+            <option value="gps">gps</option>
+            <option value="imu">imu</option>
+            <option value="mouv">mouv</option>
+            <option value="vitesse">vitesse</option>
+            <option value="power">power</option>
+            <option value="bms">bms</option>
+            <option value="temp">temp</option>
+          </select>
+          <button id="bouton-export" type="button">Exporter</button>
+          <span id="etat-export" class="etat-commande" role="status"></span>
+        </div>
+      </div>
+      <div class="grille-historique">
+        <div class="panneau panneau-carte">
+          <div id="carte-historique" class="carte"></div>
+        </div>
+        <div id="instruments-historique" class="panneau instruments"></div>
+        <div id="courbes-historique" class="panneau courbes"></div>
+      </div>
+    </div>
+  </section>
 </div>
 
 <dialog id="confirmer-direct">
@@ -111,7 +171,34 @@
 <script type="module">
   import { lancer } from "./connexion.js";
   import { demarrerDirect, arreterDirect } from "./direct.js";
-  lancer({ ouverte: demarrerDirect, perdue: arreterDirect });
+  import { demarrerHistorique, arreterHistorique } from "./rejeu.js";
+
+  // Une vue a la fois : quitter une vue arrete ses flux, minuteries et images
+  const vues = {
+    direct: { demarrer: demarrerDirect, arreter: arreterDirect },
+    historique: { demarrer: demarrerHistorique, arreter: arreterHistorique },
+  };
+  let active = "direct";
+  let ouverte = false;
+  function montrer(nom) {
+    if (ouverte && nom === active) return;
+    for (const n in vues) vues[n].arreter();
+    active = nom;
+    ouverte = true;
+    for (const b of document.querySelectorAll(".onglet")) {
+      b.classList.toggle("actif", b.dataset.vue === nom);
+      if (b.dataset.vue === nom) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
+    }
+    for (const n in vues) document.getElementById("vue-" + n).hidden = n !== nom;
+    vues[nom].demarrer();
+  }
+  for (const b of document.querySelectorAll(".onglet")) {
+    b.addEventListener("click", () => montrer(b.dataset.vue));
+  }
+  lancer({
+    ouverte: () => { ouverte = false; montrer(active); },
+    perdue: () => { ouverte = false; for (const n in vues) vues[n].arreter(); },
+  });
 </script>
 </body>
 </html>

@@ -424,6 +424,8 @@ export function demarrerDirect() {
 
 export function arreterDirect() {
   generation++;
+  if (image) cancelAnimationFrame(image);   // les zones sales seront dessinees au retour
+  image = 0;
   if (controle) controle.abort();
   controle = null;
   minuteries.forEach(clearInterval);

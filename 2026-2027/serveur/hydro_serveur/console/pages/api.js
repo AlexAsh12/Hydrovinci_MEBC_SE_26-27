@@ -79,6 +79,29 @@ export async function api(chemin, { corps, methode, signal } = {}) {
   return donnees;
 }
 
+/* GET d'un contenu qui n'est pas du JSON (CSV) : rend la Response, corps non lu.
+ * Memes regles qu'api() : jeton dans l'en-tete, 401 -> connexion, ErreurApi sinon. */
+export async function obtenir(chemin, { signal } = {}) {
+  let r;
+  try {
+    r = await fetch(chemin, { headers: entetes(), cache: "no-store", signal });
+  } catch (e) {
+    if (e.name === "AbortError") throw e;
+    throw new ErreurApi("console injoignable", 0);
+  }
+  noterDate(r);
+  if (r.status === 401) {
+    sessionPerdue();
+    throw new ErreurApi("session expirée", 401);
+  }
+  if (!r.ok) {
+    let message = "erreur " + r.status;
+    try { message = (await r.json()).erreur || message; } catch { /* corps illisible */ }
+    throw new ErreurApi(message, r.status);
+  }
+  return r;
+}
+
 /* Lit un flux text/event-stream par fetch (EventSource ne sait pas envoyer l'en-tete
  * Authorization). surEvenement(objet) pour chaque bloc "data:" JSON ; surOuvert() une
  * fois la reponse acceptee. Rend la main a la fin du flux ; leve une erreur sinon

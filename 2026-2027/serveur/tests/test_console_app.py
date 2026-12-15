@@ -60,6 +60,23 @@ def test_pages_fixes(tmp_path):
         assert c.get("/").headers["cache-control"] == "no-cache"
 
 
+def test_pages_historique(tmp_path):
+    """Vue Historique : modules du rejeu et page de verification de l'horloge servis."""
+    with TestClient(_app(tmp_path), base_url="http://localhost") as c:
+        for nom in ("rejeu.js", "horloge.js"):
+            r = c.get("/" + nom)
+            assert r.status_code == 200, nom
+            assert r.headers["content-type"].startswith("text/javascript")
+            assert r.headers["cache-control"] == "no-cache"
+        r = c.get("/verif/horloge.html")
+        assert r.status_code == 200
+        assert r.headers["content-type"].startswith("text/html")
+        assert r.headers["cache-control"] == "no-cache"
+        assert '"../horloge.js"' in r.text
+        page = c.get("/").text
+        assert 'data-vue="historique"' in page and "./rejeu.js" in page
+
+
 def test_pages_chemin(tmp_path):
     """Aucun chemin ne sort de pages/ ; les routes /api et /carte gardent la main."""
     with TestClient(_app(tmp_path), base_url="http://localhost") as c:

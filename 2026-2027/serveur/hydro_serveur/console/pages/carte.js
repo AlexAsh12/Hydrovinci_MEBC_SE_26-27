@@ -1,9 +1,13 @@
 /*
  * Carte 2D (MapLibre GL) : seul module qui dessine la carte. La vue 3D (plan 3) le
  * remplacera en gardant la meme interface :
- *   creerCarte(conteneur) -> { bateau(position, cap), trace(points), centrer() }
- *   position : { lat, lon } ou null (pas de position) ; cap en degrees ou null ;
+ *   creerCarte(conteneur) -> { bateau(position, cap), trace(points), traceComplete(points),
+ *                              cadrer(points), centrer() }
+ *   position : { lat, lon } ou null (pas de position) ; cap en degres ou null ;
  *   points : [[lon, lat], ...] dans l'ordre du temps.
+ *   trace : ligne pleine (direct : sortie en cours ; rejeu : parcours deja fait).
+ *   traceComplete : ligne pale sous la trace (rejeu : toute la periode) ; [] l'efface.
+ *   cadrer : montre tous les points et cesse de suivre le bateau (Centrer le refait suivre).
  * Fond : <donnees>/carte/monde.pmtiles (monde, petits zooms) et zones.pmtiles (zones de
  * course et d'essai, dessinees par-dessus), servis par la console. Sans eux : un fond
  * uni, le bateau et sa trace. Aucune requete hors de la console.
@@ -98,8 +102,9 @@ export function creerCarte(conteneur) {
   let prete = false;
   let suivre = true;          // la carte suit le bateau tant qu'on ne la deplace pas
   let cadree = false;         // premier cadrage sur le bateau fait
-  let position = null, cap = null, points = [];
-  let traceAJour = true;
+  let position = null, cap = null, points = [], complete = [];
+  let traceAJour = true, completeAJour = true;
+  let aCadrer = null;         // points a montrer des que la carte est prete
 
   const element = document.createElement("div");
   element.className = "bateau-marque";
@@ -133,6 +138,16 @@ export function creerCarte(conteneur) {
       carte.getSource("trace").setData(geojson(points));
       traceAJour = true;
     }
+    if (!completeAJour) {
+      carte.getSource("trace-complete").setData(geojson(complete));
+      completeAJour = true;
+    }
+    if (aCadrer) {
+      const b = new maplibregl.LngLatBounds();
+      for (const p of aCadrer) b.extend(p);
+      aCadrer = null;
+      carte.fitBounds(b, { padding: 40, maxZoom: 17, duration: 0 });
+    }
   }
 
   (async () => {
@@ -161,12 +176,17 @@ export function creerCarte(conteneur) {
     carte.on("dragstart", () => { suivre = false; });
     new ResizeObserver(() => carte.resize()).observe(conteneur);
     carte.on("load", () => {
+      carte.addSource("trace-complete", { type: "geojson", data: geojson([]) });
+      carte.addLayer({ id: "trace-complete", type: "line", source: "trace-complete",
+        layout: { "line-join": "round", "line-cap": "round" },
+        paint: { "line-color": "#d6336c", "line-width": 3, "line-opacity": 0.3 } });
       carte.addSource("trace", { type: "geojson", data: geojson([]) });
       carte.addLayer({ id: "trace", type: "line", source: "trace",
         layout: { "line-join": "round", "line-cap": "round" },
         paint: { "line-color": "#d6336c", "line-width": 3, "line-opacity": 0.85 } });
       prete = true;
       traceAJour = false;
+      completeAJour = false;
       appliquer();
     });
   })();
@@ -185,6 +205,18 @@ export function creerCarte(conteneur) {
     trace(nouveaux) {
       points = nouveaux;
       traceAJour = false;
+      appliquer();
+    },
+    traceComplete(nouveaux) {
+      complete = nouveaux;
+      completeAJour = false;
+      appliquer();
+    },
+    cadrer(montres) {
+      if (!montres.length) return;
+      aCadrer = montres;
+      cadree = true;
+      suivre = false;
       appliquer();
     },
     centrer,
