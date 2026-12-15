@@ -1,9 +1,35 @@
 # À faire : serveur sol (Pi 4)
 
-Statut : **conception validée le 2026-12-15, rien de codé**. Plan 1 (socle
-de données) : `serveur_sol_plan_1_donnees.md`. Branche :
-`saison-2026-2027-serveur`. Base du système déjà en place
-(`serveur/installer.sh`).
+Statut :
+- Conception validée le 2026-12-15, complétée le 2026-12-15 (3D sur le
+  site public, console en 2D ou en 3D, ouverture par Cloudflare Tunnel,
+  « Suivi permanent »).
+- **Plan 1 (socle de données) : fait et installé sur la Pi le 2026-12-15**
+  (`serveur_sol_plan_1_donnees.md`) : collecteur, bases, import de la
+  boîte noire, sorties, filtre public, sauvegarde.
+- Plan 2 (console d'équipe) : `serveur_sol_plan_2_console.md`.
+- Branche : `saison-2026-2027-serveur`.
+
+## Étapes
+
+| Plan | Contenu | État |
+|---|---|---|
+| 1 | Collecteur, `complet.db` et `public.db`, import de la boîte noire, sorties, filtre public, bateau simulé, installation, sauvegarde | fait |
+| 2 | Console d'équipe en 2D : accès Tailscale + passkey, direct (carte, instruments, courbes), historique et rejeu des sorties, messages au pilote, priorité Wi-Fi / 4G, Direct public, Suivi permanent, sorties, imports, santé du serveur, journal | à faire |
+| 3 | Vue 3D (commune à la console et au site public), site public en direct, accès de test puis ouverture par Cloudflare Tunnel | à faire |
+| 4 | Grafana | à faire |
+
+## Méthode de travail
+
+- Chaque plan découpe le travail en tâches courtes, chacune testée
+  (pytest, tests écrits d'abord) et relue avant la suivante, puis une
+  relecture de toute la branche avant l'installation.
+- Tout tourne d'abord sur le PC (Windows) avec le bateau simulé, puis la
+  suite de tests est relancée sur la Pi (Linux) avant d'installer.
+- Installation et mises à jour : `git pull` puis `sudo ./installer.sh`
+  sur la Pi (le script peut être relancé sans risque).
+- Rien ne change côté bateau : le serveur se sert de ce que le bateau
+  fournit déjà.
 
 ## Pourquoi
 
@@ -23,9 +49,10 @@ le garde toute la saison et le montre de deux façons :
   les messages au pilote, le rejeu des sorties et des courses.
 
 Le développement se fait d'abord sans rien ouvrir sur Internet (accès par
-Tailscale seulement). L'ouverture du site public sur un nom de domaine est
-une étape à part, décidée plus tard. La console ne sera jamais ouverte sur
-Internet.
+Tailscale seulement). L'ouverture du site public sur le nom de domaine de
+l'équipe (enregistré chez OVH) est la dernière étape du plan 3. La console
+ne sera jamais ouverte sur Internet : elle reste joignable par Tailscale
+seulement.
 
 ## Objectifs
 
@@ -36,14 +63,20 @@ Internet.
 2. **Garder** tout l'historique de la saison, consultable par période.
 3. **Site public**
    - en direct, seulement quand l'équipe a allumé le « Direct public » :
-     position et trace sur une carte, vitesse, cap, roulis et tangage, vue
-     3D ;
+     le bateau en 3D sur la carte, en temps réel, avec sa position, sa
+     trace, sa vitesse, son cap, son roulis et son tangage ; un bouton
+     passe en 2D pour les téléphones peu puissants ;
    - **température des batteries** dans un petit panneau fermé par défaut,
      qu'on ouvre et qu'on ferme ;
    - rejeu des sorties que l'équipe a publiées.
-4. **Console d'équipe**
+4. **Console d'équipe**, joignable par Tailscale seulement :
    - toutes les données, en direct et en rejeu, et des courbes de n'importe
      quel champ ;
+   - deux modes d'affichage : 2D (léger, pour un appareil modeste ou quand
+     l'aspect importe peu) et 3D ;
+   - tout l'historique de la saison : on rejoue une sortie et son parcours
+     comme si on y était ;
+   - interrupteur « Suivi permanent » (voir le collecteur) ;
    - messages au pilote ;
    - interrupteur « Direct public » et publication des sorties ;
    - priorité Wi-Fi / 4G du bateau ;
@@ -62,7 +95,7 @@ Internet.
 - Agir sur le bateau au-delà de ce qui existe déjà : message au pilote et
   priorité Wi-Fi / 4G. Rien n'atteint l'ESP32.
 - Modifier quoi que ce soit côté bateau (`tableau_bord`, règles Tailscale).
-- Ouvrir quoi que ce soit sur Internet dans ce projet.
+- Ouvrir sur Internet autre chose que le site public.
 - Comptes ou connexion pour le public.
 - Application mobile (le site doit cependant être lisible sur téléphone).
 
@@ -153,9 +186,29 @@ domaine ne demande pas de tout refaire :
 - Les flux en direct envoient un battement au moins toutes les 25 s (les
   relais coupent les connexions muettes).
 - Les fichiers statiques peuvent être mis en cache.
-- Moyen d'ouverture recommandé : Cloudflare Tunnel (aucun port ouvert, Pi
-  cachée). Cela demande que le domaine soit géré chez Cloudflare. Décision
-  au moment de l'ouverture.
+- **Moyen d'ouverture retenu : Cloudflare Tunnel** (formule gratuite). La
+  Pi ouvre elle-même une connexion sortante vers Cloudflare : aucun port
+  ouvert sur la box, adresse IP du lieu cachée, HTTPS et protection contre
+  les attaques fournis, fichiers fixes mis en cache.
+  - Le domaine reste enregistré chez OVH, mais ses serveurs DNS passent
+    chez Cloudflare (changement fait dans l'espace client OVH). Les
+    enregistrements existants (courriel, autre site) sont recopiés chez
+    Cloudflare au moment du changement.
+  - Une simple « redirection » OVH ne suffit pas : elle renvoie le
+    navigateur vers une autre adresse, elle n'héberge rien et ne passe pas
+    la connexion en direct.
+  - Plan B si le DNS doit rester chez OVH : enregistrement A (DynHost si
+    l'adresse de la box change) vers la box, port 443 redirigé vers la Pi,
+    certificat Let's Encrypt. Cela ouvre un port sur le réseau du lieu et
+    montre son adresse, et ne marche pas derrière une box 4G ou un
+    opérateur qui partage les adresses (CGNAT).
+- **Accès de test avant le nom de domaine**
+  - Équipe : le site public et la console sont joignables par Tailscale
+    dès qu'ils sont installés.
+  - Personnes hors de l'équipe : Tailscale Funnel peut montrer le site
+    public seul sur une adresse publique `https://<pi>.<réseau>.ts.net`
+    (port 8443), sans domaine ni port ouvert, le temps des essais. À
+    couper une fois le tunnel en place.
 
 ## Approches étudiées
 
@@ -200,8 +253,12 @@ tombe. Chacun tourne sous son propre utilisateur sans connexion possible.
     connecter. L'événement `reseau` du bloc de connexion dit si le bateau
     est en Wi-Fi ou en 4G.
     - Bateau en Wi-Fi : connecté en permanence.
-    - Bateau en 4G : connecté seulement si le Direct public est allumé ou
-      si un membre de l'équipe a la console ouverte en direct.
+    - Bateau en 4G : connecté seulement si le Direct public est allumé,
+      si un membre de l'équipe a la console ouverte en direct, ou si
+      l'interrupteur **« Suivi permanent »** de la console est allumé
+      (temps réel et enregistrement continus pendant une séance ou une
+      course, au prix du forfait). Comme le Direct public, son état est
+      gardé quand le serveur redémarre ; il est éteint par défaut.
     - Sinon, une courte connexion toutes les 5 min pour lire le bloc de
       connexion (état de la liaison, dernière position), puis
       déconnexion.
@@ -302,7 +359,14 @@ tombe. Chacun tourne sous son propre utilisateur sans connexion possible.
   - BMS `temps[]` ;
   - sondes désignées comme batteries dans la configuration du serveur
     (liste d'adresses `rom`, ou nom qui commence par « Batterie »).
-- **Vue 3D**, à ouvrir (voir plus bas).
+- **Vue 3D par défaut** : le bateau sur la carte en relief, en temps
+  réel (voir plus bas). Un bouton passe en 2D (même carte vue de dessus,
+  sans relief) pour les téléphones peu puissants ; le choix est retenu par
+  le navigateur.
+- **Flux allégé** : le programme public n'envoie aux visiteurs que les
+  champs utiles à la vue, au plus quelques fois par seconde, et un
+  battement toutes les 25 s ; beaucoup de spectateurs tiennent ainsi dans
+  le débit montant du lieu.
 - **Rejeu** : liste des sorties publiées (date, lieu, durée, distance,
   vitesse max), puis la barre de temps commune.
 - Français d'abord, textes regroupés pour ajouter l'anglais ensuite.
@@ -312,6 +376,17 @@ tombe. Chacun tourne sous son propre utilisateur sans connexion possible.
 
 - **Direct et rejeu** de tous les champs, courbes au choix (plusieurs
   panneaux, zoom, export CSV).
+- **Deux modes d'affichage**, au choix de chacun :
+  - **2D** : carte vue de dessus, trace, instruments et courbes. Léger
+    pour l'appareil qui l'affiche (la Pi, elle, envoie les mêmes données
+    dans les deux modes).
+  - **3D** : la même vue 3D que le site public, avec toutes les données
+    autour.
+- **Rejeu d'une sortie** : choisir une sortie (ou une période) dans
+  l'historique, puis la rejouer sur la barre de temps : le parcours se
+  dessine sur la carte, instruments et courbes suivent.
+- **Suivi permanent** : l'interrupteur, à côté du Direct public, avec
+  l'état de la connexion au bateau (voir le collecteur).
 - **Liaison** : bateau en ligne ou non, âge du dernier événement,
   Wi-Fi / 4G et signal (événements `reseau`, `sim`), alertes.
 - **Messages au pilote**
@@ -361,23 +436,21 @@ tombe. Chacun tourne sous son propre utilisateur sans connexion possible.
 - Le bateau : un modèle glTF simple du catamaran Energy Class (coque
   standard). Orientation tirée de `imu` (cap, roulis, tangage en 0,01°),
   position tirée du GPS.
-- **Décor, en deux temps**
-  1. Prototype d'une journée avec Google Maps 3D (`gmp-map-3d`, modèle
-     `gmp-model-3d`, trace `gmp-polyline-3d`) sur Monaco, entièrement
-     couvert, et le sud du lac de Côme, couvert. Il faut un compte de
-     facturation Google Cloud, à créer par l'équipe, avec un plafond de
-     quota pour que la facture reste à zéro. La clé est limitée au nom du
-     site.
-  2. Choix après l'avoir vu. Plan B, ou complément hors des zones
-     couvertes : CesiumJS (licence libre), relief avec masque d'eau,
-     bâtiments OpenStreetMap.
-- La 3D est à ouvrir : elle ne doit pas ralentir l'affichage de base sur un
-  téléphone.
-- C'est la seule exception à « aucun service extérieur appelé par la
-  page ». Le décor 3D se charge depuis Google ou Cesium, et seulement quand
-  le visiteur ouvre la vue 3D ; une ligne le signale. La 2D reste servie
-  par la Pi. Héberger soi-même le relief et les bâtiments de Monaco et de
-  Côme serait un trop gros travail. *(choix par défaut)*
+- **Calculée dans le navigateur** de celui qui regarde : la Pi n'envoie que
+  quelques nombres par seconde. La 3D ne coûte donc presque rien à la Pi ;
+  le mode 2D sert à soulager l'appareil du spectateur.
+- **Décor servi par la Pi, sans clé ni service extérieur** *(choix par
+  défaut)* :
+  - MapLibre GL en vue inclinée, avec le relief (extrait d'un modèle
+    numérique de terrain libre, limité aux zones de course et d'essai :
+    Monaco, lac de Côme, zone d'essai habituelle) et les bâtiments
+    OpenStreetMap en volume là où l'extrait les contient ;
+  - le modèle du bateau posé sur la carte par une couche three.js ;
+  - même moteur pour la 2D (vue de dessus, relief coupé) : un seul code
+    pour les deux modes.
+- Plus tard, si l'équipe veut un décor photoréaliste (Google Maps 3D ou
+  CesiumJS), il pourra venir en option ; il appellerait alors un service
+  extérieur, signalé sur la page.
 
 ### Grafana
 
@@ -396,8 +469,8 @@ tombe. Chacun tourne sous son propre utilisateur sans connexion possible.
     `/opt/hydro-serveur`.
 - **Pages** : JavaScript sans étape de construction, comme les pages de
   l'écran du bateau.
-  - Bibliothèques (MapLibre, uPlot pour les courbes, CesiumJS) copiées
-    sur la Pi, aucun CDN.
+  - Bibliothèques (MapLibre, uPlot pour les courbes, three.js pour le
+    bateau en 3D) copiées sur la Pi, aucun CDN.
 - **Installation** : `installer.sh` est complété pour installer les
   services, les utilisateurs, les droits et les règles de pare-feu par
   utilisateur. Il doit pouvoir être relancé sans risque.
@@ -416,8 +489,12 @@ tombe. Chacun tourne sous son propre utilisateur sans connexion possible.
   téléphones ni de surveillance extérieure dans ce projet : il faudrait
   un service extérieur, des secrets et une sortie de plus dans le
   pare-feu. À revoir avant la saison des courses. *(choix par défaut)*
-- **Sauvegarde** : chaque nuit, copie cohérente des bases (`.backup`),
-  avec la publication des sorties et leurs noms. Les
+- **Sauvegarde** : chaque nuit à 3 h 30, copie cohérente des bases
+  (`VACUUM INTO`, qui n'est pas relancé sans fin par les écritures du
+  collecteur), avec la publication des sorties et leurs noms : deux
+  copies tournantes de `complet.db` (pour ne pas remplir la carte SD),
+  sept de `public.db`, et rien n'est copié s'il ne reste pas deux fois la
+  taille de la base en place libre. Les
   archives de la boîte noire sont la seule donnée irremplaçable : il en
   faut une copie hors de la Pi (le PC la garde déjà via
   `ground/boite_noire.py`).
@@ -434,8 +511,8 @@ tombe. Chacun tourne sous son propre utilisateur sans connexion possible.
   - **filtre public** : aucun champ d'énergie ne passe ;
   - **Direct public** : rien n'entre dans `public.db` quand il est éteint,
     hors sorties publiées ; retirer une sortie l'efface de `public.db` ;
-  - choix de la connexion au bateau selon Wi-Fi / 4G et la présence d'un
-    spectateur ;
+  - choix de la connexion au bateau selon Wi-Fi / 4G, la présence d'un
+    spectateur et le Suivi permanent ;
   - accès à la console : sans passkey, rien ; `Origin` étrangère refusée ;
   - longueur des messages au pilote.
 
@@ -444,12 +521,5 @@ tombe. Chacun tourne sous son propre utilisateur sans connexion possible.
 - Le schéma exact des tables, les niveaux d'agrégats, les routes de l'API,
   les numéros de port.
 - La disposition des pages, dans le respect des contenus ci-dessus.
-- L'ordre des étapes. Celui-ci paraît naturel :
-  1. collecteur, base et import ;
-  2. bateau simulé ;
-  3. console minimale avec accès par passkey et messages ;
-  4. site public en direct ;
-  5. rejeu ;
-  6. Grafana ;
-  7. 3D.
+- L'ordre des étapes : voir le tableau « Étapes » en tête du document.
 - Le modèle 3D du bateau.
