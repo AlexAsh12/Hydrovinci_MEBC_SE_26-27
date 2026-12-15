@@ -1,0 +1,43 @@
+import pytest
+from pathlib import Path
+
+from hydro_serveur.config import ErreurConfig, charger
+
+EXEMPLE = Path(__file__).parent.parent / "serveur.conf.exemple"
+
+
+def test_charger_exemple():
+    c = charger(EXEMPLE)
+    assert c.url_flux == "http://100.117.22.0/flux"
+    assert c.base_complete == Path("/var/lib/hydro-serveur/complet/complet.db")
+    assert c.base_publique == Path("/var/lib/hydro-serveur/public/public.db")
+    assert c.dossier_import == Path("/var/lib/hydro-serveur/import")
+    assert c.adresse_commandes == "unix:/run/hydro-serveur/commandes.sock"
+    assert c.groupe_public == "hydro-public"
+    assert c.sondes_batteries == frozenset()
+    assert c.prefixe_batteries == "Batterie"
+    assert c.fuseau == "Europe/Paris"
+
+
+def test_sondes_en_majuscules(tmp_path):
+    p = tmp_path / "s.conf"
+    p.write_text(EXEMPLE.read_text().replace("sondes =", "sondes = 28dc9c9f110000ab, 28AA00000000001F"))
+    assert charger(p).sondes_batteries == {"28DC9C9F110000AB", "28AA00000000001F"}
+
+
+def test_groupe_vide_devient_none(tmp_path):
+    p = tmp_path / "s.conf"
+    p.write_text(EXEMPLE.read_text().replace("groupe_complet = hydro-complet", "groupe_complet ="))
+    assert charger(p).groupe_complet is None
+
+
+def test_cle_manquante(tmp_path):
+    p = tmp_path / "s.conf"
+    p.write_text("[stockage]\ndonnees = /tmp\n")
+    with pytest.raises(ErreurConfig):
+        charger(p)
+
+
+def test_fichier_absent(tmp_path):
+    with pytest.raises(ErreurConfig):
+        charger(tmp_path / "absent.conf")

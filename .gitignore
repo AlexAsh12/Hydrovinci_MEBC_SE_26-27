@@ -43,3 +43,4 @@ _autosave-*
 **/ground/src/client.json
 **/ground/src/token.json
 **/ground/data/
+**/serveur/.venv/

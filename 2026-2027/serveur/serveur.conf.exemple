@@ -1,0 +1,22 @@
+[bateau]
+# adresse Tailscale du bateau (la Pi serveur n'utilise pas les noms Tailscale)
+flux = http://100.117.22.0/flux
+
+[stockage]
+donnees = /var/lib/hydro-serveur
+
+[local]
+complet = unix:/run/hydro-serveur/complet.sock
+groupe_complet = hydro-complet
+public = unix:/run/hydro-serveur/public.sock
+groupe_public = hydro-public
+commandes = unix:/run/hydro-serveur/commandes.sock
+groupe_commandes = hydro-commandes
+
+[batteries]
+# adresses des sondes DS18B20 posees sur les batteries, separees par des virgules
+sondes =
+prefixe = Batterie
+
+[general]
+fuseau = Europe/Paris
