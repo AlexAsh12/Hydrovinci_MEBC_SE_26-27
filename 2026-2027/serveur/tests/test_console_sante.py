@@ -128,6 +128,9 @@ def test_journal_pagine(tmp_path):
             assert len(reste) == 50
             assert len((await c.get("/api/journal?n=10")).json()) == 10
             assert len((await c.get("/api/journal?n=1000000")).json()) == 250
+            for i in range(250, 550):
+                base_console.journaliser(conn, "Lea", None, "test", {"i": i})
+            assert len((await c.get("/api/journal?n=1000000")).json()) == 500
             assert len((await c.get("/api/journal?n=0")).json()) == 1
             assert (await c.get("/api/journal?n=abc")).status_code == 400
             assert (await c.get("/api/journal?avant=x")).status_code == 400
