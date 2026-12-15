@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import shutil
+import socket
 import sys
 from collections.abc import Awaitable, Callable
 
@@ -46,16 +47,30 @@ async def ouvrir_serveur(adresse: str, sur_client, groupe: str | None = None) ->
     genre, a, port = _analyser(adresse)
     if genre == "tcp":
         return await asyncio.start_server(sur_client, a, port, limit=TAILLE_MAX_LIGNE)
-    # unix : on retire l'ancien fichier, puis droits 0660 et groupe du canal
+    # unix : on retire l'ancien fichier, on lie le socket, on fixe droits 0660 et
+    # groupe, et seulement ensuite on ecoute : jamais joignable avec de mauvais droits.
     try:
         os.unlink(a)
     except FileNotFoundError:
         pass
-    serveur = await asyncio.start_unix_server(sur_client, a, limit=TAILLE_MAX_LIGNE)
-    os.chmod(a, 0o660)
-    if groupe:
-        shutil.chown(a, group=groupe)
-    return serveur
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        ancien = os.umask(0o117)
+        try:
+            sock.bind(a)
+        finally:
+            os.umask(ancien)
+        os.chmod(a, 0o660)
+        if groupe:
+            shutil.chown(a, group=groupe)
+        return await asyncio.start_unix_server(sur_client, sock=sock, limit=TAILLE_MAX_LIGNE)
+    except BaseException:
+        sock.close()
+        try:
+            os.unlink(a)
+        except FileNotFoundError:
+            pass
+        raise
 
 
 async def connecter(adresse: str) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
@@ -112,7 +127,7 @@ class Canal:
 
     def _retirer(self, ab: _Abonne) -> None:
         self._abonnes.discard(ab)
-        ab.writer.close()
+        ab.writer.transport.abort()  # close() attendrait un tampon qui ne se vide jamais
         ab.tache.cancel()
 
     async def servir(self, reader, writer) -> None:
@@ -120,10 +135,12 @@ class Canal:
         lecture = asyncio.ensure_future(reader.read(1))  # fin de fichier = client parti
         attente = None
         try:
+            # photo et inscription dans le meme troncon synchrone, avant tout await :
+            # les evenements publies pendant drain() vont dans la file, sans trou
             for ligne in list(self._derniers.values()):
                 writer.write(ligne)
+            self._abonnes.add(ab)
             await writer.drain()
-            self._abonnes.add(ab)  # pas d'await depuis la photo : aucun evenement perdu
             while True:
                 if attente is None:
                     attente = asyncio.ensure_future(ab.file.get())
@@ -144,11 +161,16 @@ class Canal:
             for t in taches:
                 t.cancel()
             await asyncio.gather(*taches, return_exceptions=True)
-            writer.close()
-            try:
-                await writer.wait_closed()
-            except OSError:
-                pass
+            await _fermer(writer)
+
+
+async def _fermer(writer) -> None:
+    """Ferme proprement, mais coupe net si le tampon ne se vide pas."""
+    writer.close()
+    try:
+        await asyncio.wait_for(writer.wait_closed(), 1.0)
+    except (OSError, TimeoutError):
+        writer.transport.abort()
 
 
 class Commandes:
@@ -192,8 +214,4 @@ class Commandes:
         except OSError:
             pass
         finally:
-            writer.close()
-            try:
-                await writer.wait_closed()
-            except OSError:
-                pass
+            await _fermer(writer)

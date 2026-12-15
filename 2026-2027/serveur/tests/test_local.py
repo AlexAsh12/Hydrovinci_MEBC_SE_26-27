@@ -321,3 +321,69 @@ def test_unix(tmp_path):
         assert await lire(r) == {"t": "imu"}
         await fermer(serveur, w)
     lancer(scenario())
+
+
+def test_canal_pas_de_trou_pendant_la_photo():
+    # Boucle Selector (comportement Linux) : drain() bloque sur une grosse photo
+    # tant que le client ne lit pas ; un evenement publie entre-temps ne doit pas
+    # se perdre.
+    async def scenario():
+        canal = Canal()
+        gros = "x" * 50_000
+        for i in range(800):  # ~40 Mo de photo
+            canal.publier({"t": f"k{i}", "gros": gros})
+        serveur, adr = await demarrer(canal)
+        r, w = await connecter(adr)  # ne lit pas encore
+        await asyncio.sleep(0.3)  # le serveur bloque dans drain()
+        canal.publier({"t": "direct", "n": 1})
+        vus = []
+        while True:
+            ev = await lire(r, 2.0)
+            vus.append(ev["t"])
+            if ev["t"] == "direct":
+                break
+        assert vus[:-1] == [f"k{i}" for i in range(800)]
+        await fermer(serveur, w)
+
+    async def borne():
+        await asyncio.wait_for(scenario(), 3.0)
+
+    with asyncio.Runner(loop_factory=asyncio.SelectorEventLoop) as runner:
+        runner.run(borne())
+
+
+def test_abonne_retire_est_vraiment_ferme():
+    async def scenario():
+        canal = Canal(taille_file=10)
+        serveur, adr = await demarrer(canal)
+        lent_r, lent_w = await connecter(adr)  # ne lit jamais, ne ferme jamais
+        await attendre(lambda: canal.abonnes == 1)
+        gros = "x" * 10_000
+        for n in range(2000):
+            canal.publier({"t": "imu", "n": n, "gros": gros})
+            await asyncio.sleep(0)
+        await attendre(lambda: canal.abonnes == 0, 2.0)
+        # la tache serveur doit etre finie sans que le client ferme son cote
+        serveur.close()
+        await asyncio.wait_for(serveur.wait_closed(), 1.5)
+        lent_w.close()
+
+    async def borne():
+        await asyncio.wait_for(scenario(), 3.0)
+
+    with asyncio.Runner(loop_factory=asyncio.SelectorEventLoop) as runner:
+        runner.run(borne())
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="unix seulement")
+def test_unix_groupe_inconnu_ferme_tout(tmp_path):
+    import os
+
+    chemin = tmp_path / "s.sock"
+
+    async def scenario():
+        with pytest.raises((LookupError, PermissionError)):
+            await ouvrir_serveur(f"unix:{chemin}", lambda r, w: None,
+                                 groupe="groupe-qui-n-existe-pas")
+        assert not os.path.exists(chemin)
+    lancer(scenario())
