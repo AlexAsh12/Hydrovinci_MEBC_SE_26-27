@@ -170,3 +170,16 @@ def test_collision_archive(tmp_path):
     # reimport : rien de plus dans l'archive
     importer(c, p, arch, 0)
     assert len(list(arch.iterdir())) == 2
+
+
+def test_reconstruction_depuis_archive_sha8(tmp_path):
+    arch = tmp_path / "arch"
+    arch.mkdir()
+    (arch / NOM).write_bytes(b"autre contenu")
+    p = ecrire_boite(tmp_path / "s", NOM, boite_synthetique())
+    importer(ouvrir(tmp_path / "c.db"), p, arch, 0)
+    sha8 = [x for x in arch.iterdir() if x.name != NOM][0]
+    neuve = ouvrir(tmp_path / "neuve.db")
+    r = importer(neuve, sha8, arch, 0)
+    assert r.statut == "importe" and len(lire(neuve, 0, 2**62, ["imu"])) == 10
+    assert fichiers(neuve)[0]["nom"] == sha8.name and len(list(arch.iterdir())) == 2

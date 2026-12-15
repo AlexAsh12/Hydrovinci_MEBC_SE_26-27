@@ -6,6 +6,7 @@ la boite remplacent celles du direct sur la meme periode.
 """
 import hashlib
 import os
+import re
 import shutil
 import zlib
 from dataclasses import dataclass
@@ -31,6 +32,17 @@ def _suffixe(nom: str) -> str:
     return ".jsonl.gz" if nom.endswith(".gz") else ".jsonl"
 
 
+def _sync_dossier(dossier: Path) -> None:
+    """Rend durable le renommage (POSIX seulement : Windows n'ouvre pas un dossier)."""
+    if os.name == "nt":
+        return
+    fd = os.open(dossier, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def _archiver(chemin: Path, dossier_archive: Path, sha: str) -> str:
     """Copie le fichier dans l'archive sans jamais rien ecraser ; rend le nom archive."""
     dossier_archive.mkdir(parents=True, exist_ok=True)
@@ -40,8 +52,15 @@ def _archiver(chemin: Path, dossier_archive: Path, sha: str) -> str:
         cible = dossier_archive / nom
         if not cible.exists():
             tmp = dossier_archive / (nom + ".tmp")
-            shutil.copyfile(chemin, tmp)
+            with open(chemin, "rb") as src, open(tmp, "wb") as dst:
+                shutil.copyfileobj(src, dst)
+                dst.flush()
+                os.fsync(dst.fileno())
+            if empreinte(tmp) != sha:
+                tmp.unlink()
+                raise ErreurImport("copie d'archive differente de l'original")
             os.replace(tmp, cible)
+            _sync_dossier(dossier_archive)
             return nom
         if empreinte(cible) == sha:
             return nom
@@ -87,7 +106,8 @@ def _regrouper(conn, fichier_id: int, forces: set[int], dossier_archive: Path):
 
 def importer(conn, chemin: Path, dossier_archive: Path, maintenant_ms: int) -> Resultat:
     chemin, dossier_archive = Path(chemin), Path(dossier_archive)
-    m = NOM_VALIDE.match(chemin.name)
+    # un fichier d'archive renomme par _archiver porte "_<sha8>" avant ".jsonl"
+    m = NOM_VALIDE.match(re.sub(r"_[0-9a-f]{8}(\.jsonl(\.gz)?)$", r"\1", chemin.name))
     if not m:
         raise ErreurImport("nom de fichier refuse")
     evenements = lire_fichier(chemin)
