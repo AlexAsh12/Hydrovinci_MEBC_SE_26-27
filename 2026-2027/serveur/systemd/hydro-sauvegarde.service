@@ -1,5 +1,5 @@
 [Unit]
-Description=Serveur sol : sauvegarde des bases (sept copies tournantes)
+Description=Serveur sol : sauvegarde des bases (copies tournantes)
 
 [Service]
 Type=oneshot
@@ -8,6 +8,10 @@ Group=hydro-collecte
 SupplementaryGroups=hydro-complet hydro-public
 UMask=0027
 ExecStart=/opt/hydro-serveur/sauvegarder.sh
+# Une copie bloquee est arretee au bout d'une heure ; le collecteur garde la priorite
+TimeoutStartSec=1h
+Nice=10
+IOSchedulingClass=idle
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
