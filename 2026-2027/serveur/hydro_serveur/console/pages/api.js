@@ -162,3 +162,51 @@ export async function lireFlux(chemin, surEvenement, { signal, surOuvert } = {})
     if (signal) signal.removeEventListener("abort", arreter);
   }
 }
+
+/* Envoi d'un fichier (corps brut) par PUT avec progression : fetch ne sait pas la donner,
+ * donc XMLHttpRequest, avec les memes regles que api() (jeton dans l'en-tete, 401 ->
+ * connexion). surProgres(octetsEnvoyes, total). Rend { statut, donnees } pour tout code
+ * reponse recu (le 202 "en attente" y compris) ; leve ErreurApi si le reseau est coupe,
+ * AbortError si `signal` coupe l'envoi. */
+export function televerser(chemin, fichier, { surProgres, signal } = {}) {
+  return new Promise((resolve, reject) => {
+    if (signal && signal.aborted) {
+      const e = new Error("envoi interrompu");
+      e.name = "AbortError";
+      reject(e);
+      return;
+    }
+    const xhr = new XMLHttpRequest();
+    xhr.open("PUT", chemin);
+    const j = jeton();
+    if (j) xhr.setRequestHeader("Authorization", "Bearer " + j);
+    xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    xhr.responseType = "text";
+    if (surProgres) {
+      xhr.upload.addEventListener("progress", (ev) => surProgres(ev.loaded, ev.lengthComputable ? ev.total : fichier.size));
+    }
+    const couper = () => xhr.abort();
+    if (signal) signal.addEventListener("abort", couper, { once: true });
+    const fin = () => { if (signal) signal.removeEventListener("abort", couper); };
+    xhr.addEventListener("load", () => {
+      fin();
+      if (xhr.status === 401) {
+        sessionPerdue();
+        reject(new ErreurApi("session expirée", 401));
+        return;
+      }
+      let donnees = null;
+      try { donnees = JSON.parse(xhr.responseText); } catch { donnees = null; }
+      resolve({ statut: xhr.status, donnees });
+    });
+    xhr.addEventListener("error", () => { fin(); reject(new ErreurApi("console injoignable", 0)); });
+    xhr.addEventListener("timeout", () => { fin(); reject(new ErreurApi("délai dépassé", 0)); });
+    xhr.addEventListener("abort", () => {
+      fin();
+      const e = new Error("envoi interrompu");
+      e.name = "AbortError";
+      reject(e);
+    });
+    xhr.send(fichier);
+  });
+}

@@ -77,6 +77,23 @@ def test_pages_historique(tmp_path):
         assert 'data-vue="historique"' in page and "./rejeu.js" in page
 
 
+def test_pages_administration(tmp_path):
+    """Sections d'administration : modules servis en JavaScript, onglets dans la page."""
+    modules = ("admin.js", "admin_outils.js", "admin_sorties.js", "admin_imports.js",
+               "admin_messages.js", "admin_membres.js", "admin_sante.js", "admin_journal.js")
+    with TestClient(_app(tmp_path), base_url="http://localhost") as c:
+        for nom in modules:
+            r = c.get("/" + nom)
+            assert r.status_code == 200, nom
+            assert r.headers["content-type"].startswith("text/javascript"), nom
+            assert r.headers["cache-control"] == "no-cache", nom
+        page = c.get("/").text
+        assert "./admin.js" in page
+        for vue in ("sorties", "imports", "messages", "membres", "sante", "journal"):
+            assert f'data-vue="{vue}"' in page, vue
+            assert f'id="vue-{vue}"' in page, vue
+
+
 def test_pages_chemin(tmp_path):
     """Aucun chemin ne sort de pages/ ; les routes /api et /carte gardent la main."""
     with TestClient(_app(tmp_path), base_url="http://localhost") as c:

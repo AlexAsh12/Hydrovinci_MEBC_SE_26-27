@@ -63,7 +63,8 @@ h2 { font-size: 1rem; margin: 0 0 0.5em; }
   background: #0f2741; color: #fff;
 }
 .entete .marque { font-weight: 700; letter-spacing: 0.02em; }
-.entete .onglets { display: flex; gap: 0.3em; flex: 1; }
+.entete .onglets { display: flex; flex-wrap: wrap; gap: 0.3em; flex: 1; }
+.entete .separateur { width: 1px; background: rgba(255, 255, 255, 0.25); margin: 0.2em 0.3em; }
 .entete .onglet { background: transparent; border-color: transparent; color: #c8d6e5; }
 .entete .onglet.actif { background: rgba(255, 255, 255, 0.14); color: #fff; }
 .entete .discret { color: #c8d6e5; }
@@ -227,9 +228,50 @@ button.lien:hover { text-decoration: underline; }
 
 @media (max-width: 800px) {
   .entete { flex-wrap: wrap; }
-  .entete .onglet, .entete .discret { padding: 0.45em 0.6em; }
+  .entete .onglet, .entete .discret { padding: 0.35em 0.6em; }
+  /* huit onglets : ils passent sur leur propre ligne, a la ligne s'il le faut */
+  .entete .marque { flex: 1; }
+  .entete .onglets { order: 3; flex: 1 1 100%; gap: 0.2em; }
+  .entete .separateur { display: none; }
   .grille-historique {
     grid-template-columns: minmax(0, 1fr);
     grid-template-areas: "carte" "instruments" "courbes";
   }
 }
+
+/* --- administration --- */
+.titre-vue { font-size: 1.15rem; margin: 0; }
+.vue-admin { max-width: 70rem; }
+.liste-admin { overflow-x: auto; background: var(--panneau); border: 1px solid var(--bord); border-radius: var(--rayon); }
+.liste-admin table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.liste-admin th { text-align: left; font-size: 0.8em; color: var(--doux); font-weight: 600;
+  padding: 0.4em 0.6em; border-bottom: 1px solid var(--bord); white-space: nowrap; }
+.liste-admin td { padding: 0.35em 0.6em; border-bottom: 1px solid #edf0f3; vertical-align: top; }
+.liste-admin td.nombre { text-align: right; white-space: nowrap; }
+.liste-admin td.publiee, .liste-admin td.ok { color: var(--ok); font-weight: 600; }
+.liste-admin td.mauvais { color: var(--mauvais); font-weight: 600; }
+.liste-admin td.doux { color: var(--doux); }
+.liste-admin td.alerte-texte { color: var(--attention); font-weight: 600; }
+.liste-admin td.texte-long { max-width: 34rem; overflow-wrap: anywhere; white-space: pre-wrap; }
+.liste-admin td.actions { white-space: nowrap; text-align: right; }
+.liste-admin td.actions button { margin-left: 0.3em; padding: 0.25em 0.7em; font-size: 0.9em; }
+.liste-admin tr.choisie td { background: #e1edfb; }
+.liste-admin tr.ligne-edition td { background: #f6f8fa; }
+.edition { display: flex; flex-direction: column; gap: 0.5em; max-width: 36rem; }
+.edition label, .ligne label.grand { display: flex; flex-direction: column; gap: 0.2em; font-size: 0.9em; color: var(--doux); }
+.ligne label.grand { flex: 1 1 18rem; }
+.envois { list-style: none; padding: 0; margin: 0.6em 0 0; display: flex; flex-direction: column; gap: 0.4em; }
+.envois li { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4em 0.6em; }
+.envois progress { width: 10rem; max-width: 100%; }
+.panneau input[type="file"] { width: auto; flex: 1 1 18rem; }
+.code-invitation { display: block; font-size: 1.5rem; letter-spacing: 0.06em; padding: 0.5em; text-align: center;
+  background: #f1f4f8; border-radius: var(--rayon); user-select: all; overflow-wrap: anywhere; }
+dialog.confirmation { width: min(28rem, calc(100vw - 2rem)); }
+.cartes { display: grid; gap: 0.8em; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); }
+.carte-sante { display: flex; flex-direction: column; gap: 0.4em; }
+.ligne-sante { display: flex; justify-content: space-between; gap: 0.8em; }
+.ligne-sante strong.ok { color: var(--ok); }
+.ligne-sante strong.mauvais, .grand-nombre.mauvais { color: var(--mauvais); }
+.ligne-sante strong.attention, .grand-nombre.attention { color: var(--attention); }
+.ligne-sante strong.doux, .grand-nombre.doux { color: var(--doux); }
+.grand-nombre { font-size: 2rem; font-weight: 650; font-variant-numeric: tabular-nums; }

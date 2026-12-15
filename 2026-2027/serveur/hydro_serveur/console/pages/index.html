@@ -33,6 +33,13 @@
     <nav class="onglets" aria-label="Vues">
       <button type="button" class="onglet actif" data-vue="direct" aria-current="page">Direct</button>
       <button type="button" class="onglet" data-vue="historique">Historique</button>
+      <span class="separateur" aria-hidden="true"></span>
+      <button type="button" class="onglet" data-vue="sorties">Sorties</button>
+      <button type="button" class="onglet" data-vue="imports">Imports</button>
+      <button type="button" class="onglet" data-vue="messages">Messages</button>
+      <button type="button" class="onglet" data-vue="membres">Membres</button>
+      <button type="button" class="onglet" data-vue="sante">Santé</button>
+      <button type="button" class="onglet" data-vue="journal">Journal</button>
     </nav>
     <button id="bouton-deconnexion" type="button" class="discret">Se déconnecter</button>
   </header>
@@ -153,6 +160,36 @@
       </div>
     </div>
   </section>
+
+  <section id="vue-sorties" class="vue vue-admin" hidden>
+    <h1 class="titre-vue">Sorties</h1>
+    <div id="contenu-sorties" class="pile"></div>
+  </section>
+
+  <section id="vue-imports" class="vue vue-admin" hidden>
+    <h1 class="titre-vue">Imports</h1>
+    <div id="contenu-imports" class="pile"></div>
+  </section>
+
+  <section id="vue-messages" class="vue vue-admin" hidden>
+    <h1 class="titre-vue">Messages au pilote</h1>
+    <div id="contenu-messages" class="pile"></div>
+  </section>
+
+  <section id="vue-membres" class="vue vue-admin" hidden>
+    <h1 class="titre-vue">Membres</h1>
+    <div id="contenu-membres" class="pile"></div>
+  </section>
+
+  <section id="vue-sante" class="vue vue-admin" hidden>
+    <h1 class="titre-vue">Santé du serveur</h1>
+    <div id="contenu-sante" class="pile"></div>
+  </section>
+
+  <section id="vue-journal" class="vue vue-admin" hidden>
+    <h1 class="titre-vue">Journal des actions</h1>
+    <div id="contenu-journal" class="pile"></div>
+  </section>
 </div>
 
 <dialog id="confirmer-direct">
@@ -172,11 +209,13 @@
   import { lancer } from "./connexion.js";
   import { demarrerDirect, arreterDirect } from "./direct.js";
   import { demarrerHistorique, arreterHistorique } from "./rejeu.js";
+  import { sectionsAdmin } from "./admin.js";
 
   // Une vue a la fois : quitter une vue arrete ses flux, minuteries et images
   const vues = {
     direct: { demarrer: demarrerDirect, arreter: arreterDirect },
     historique: { demarrer: demarrerHistorique, arreter: arreterHistorique },
+    ...sectionsAdmin,
   };
   let active = "direct";
   let ouverte = false;
