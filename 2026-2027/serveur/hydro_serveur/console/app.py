@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Callable
 
+import httpx
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -13,7 +14,7 @@ from starlette.routing import Route
 
 from ..collecteur import maintenant_ms
 from ..config import Config, ConfigConsole
-from . import base_console
+from . import actions, base_console
 from .acces import Acces, exiger_session, verifier_origine
 from .direct import Direct, route_direct
 
@@ -38,6 +39,8 @@ def creer_app(cfg: Config, cfgc: ConfigConsole, *,
     async def lifespan(app: Starlette):
         conn = base_console.ouvrir(cfgc.dossier_console / "console.db")
         app.state.console_db = conn
+        bateau = httpx.AsyncClient(timeout=actions.DELAI_S)
+        app.state.bateau = bateau
         direct = Direct(cfg.adresse_complet, cfg.adresse_commandes)
         app.state.direct = direct
         tache = asyncio.create_task(direct.tourner()) if demarrer_direct else None
@@ -47,6 +50,7 @@ def creer_app(cfg: Config, cfgc: ConfigConsole, *,
             if tache is not None:
                 tache.cancel()
                 await asyncio.gather(tache, return_exceptions=True)
+            await bateau.aclose()
             conn.close()
 
     acces = Acces(cfgc, maintenant)
@@ -54,6 +58,7 @@ def creer_app(cfg: Config, cfgc: ConfigConsole, *,
         Route("/api/ping", ping),
         Route("/api/direct", route_direct),
         Route("/", index),
+        *actions.routes,
         *acces.routes,
     ]
     # Les gardes s'appliquent a toutes les routes, y compris celles ajoutees ensuite
