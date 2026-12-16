@@ -95,6 +95,7 @@ h2 { font-size: 1rem; margin: 0 0 0.5em; }
 .choix-simulation { flex-wrap: wrap; align-items: center; }
 .choix-simulation[hidden] { display: none; }
 .choix-simulation input { width: 13em; }
+.choix-simulation .allures { align-items: center; }
 .choix-simulation .erreur { color: #c92a2a; }
 .bandeau-simulation {
   position: absolute; top: 0.7em; left: 50%; transform: translateX(-50%); z-index: 3; margin: 0;

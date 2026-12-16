@@ -76,16 +76,16 @@ function dessiner() {
       const placer = (position, attitude) => {
         if (vue.simulation.active) {
           const v = derniers.get("vitesse");
-          position = vue.simulation.position(v && t - v.ts < 3000 ? v.ms : null, attitude.cap);
+          ({ position, cap: attitude.cap } = vue.simulation.avancer(v && t - v.ts < 3000 ? v.ms : null, attitude.cap));
           if (sale.trace || vue.simulation.allonge()) vue.carte.trace(vue.simulation.trace);
         } else if (!g || !g.fix) position = null;
         vue.carte.bateau(position, attitude);
       };
-      if (vue.carte.mode() === "3d") {
+      if (vue.carte.mode() === "3d" || vue.carte.suivi() || vue.simulation.mobile) {
         // mouvement continu : redessine a chaque image tant que le bateau bouge
         const { position, attitude } = lissage.etat(t);
         placer(position, attitude);
-        suite = lissage.anime(t);
+        suite = lissage.anime(t) || vue.simulation.mobile;
       } else {
         const imu = derniers.get("imu");
         const imuFrais = imu && typeof imu.ts === "number" && t - imu.ts < 3000;
@@ -346,8 +346,8 @@ function creerVue() {
     courbes: creerCourbes($("courbes")),
     messages: creerMessagePilote($("envoi-direct")),
   };
-  vue.simulation = creerSimulation($("simulation"), $("bandeau-simulation"), () => {
-    vue.carte.retirer();             // la carte se recadre sur le nouvel endroit
+  vue.simulation = creerSimulation($("simulation"), $("bandeau-simulation"), (deplace) => {
+    if (deplace) vue.carte.retirer();             // la carte se recadre sur le nouvel endroit
     planifier("carte", "trace");
   });
   $("bascule-direct").addEventListener("click", basculerDirect);

@@ -3,9 +3,9 @@
  * le site public.
  *   creerCarte(conteneur, { defaut, cle, surMode, surPointer }) ->
  *     { bateau(position, attitude), trace(points), traceComplete(points), cadrer(points),
- *       balises(liste), centrer(), retirer(), mode() }
+ *       balises(liste), centrer(), retirer(), mode(), suivi() }
  *   defaut : "2d" ou "3d" au premier passage ; cle : nom sous lequel le navigateur retient le
- *   choix ; surMode(mode) : appelee a chaque changement.
+ *   choix ; surMode(mode) : appelee a chaque changement de vue ou de suivi.
  *   position : { lat, lon } ou null (pas de position) ;
  *   attitude : { cap, roulis, tangage } en degres, comme les instruments les affichent
  *   (cap 0-360 vers l'est ; roulis > 0 : gite tribord ; tangage > 0 : avant haut), chacun
@@ -19,10 +19,13 @@
  *   "retirer" ne les enleve pas. surPointer({ lat, lon }) : clic sur la carte, sans la deplacer.
  *   De loin, le bateau devient un simple point (ZOOM_POINT).
  *   retirer : enleve le bateau et les traces (autre sortie, ou plus rien a montrer).
- *   cadrer : montre tous les points et cesse de suivre le bateau (Centrer le refait suivre).
+ *   cadrer : montre tous les points et cesse de suivre le bateau (Suivre ou Centrer le refait).
  * 2D : vue de dessus, legere ; rien de la 3D n'est charge (ni three.js, ni modele, ni relief).
- * 3D : vue inclinee, relief, batiments en volume, bateau 3D (bateau3d.js). La camera reste
- * derriere le bateau ; la tourner a la main la libere, "Centrer" la remet derriere. Si la 3D
+ * Suivre : la carte avance et tourne avec le bateau, vu de derriere en 3D, avant vers le haut
+ * en 2D (une page qui dessine alors en continu le montre sans a-coups : suivi()). Zoomer ne
+ * l'arrete pas ; tourner la vue a la main dure quelques secondes ; deplacer la carte l'arrete.
+ * En service des le depart en 3D. "Centrer" suit le bateau, mais en 2D garde le nord en haut.
+ * 3D : vue inclinee, relief, batiments en volume, bateau 3D (bateau3d.js). Si la 3D
  * ne demarre pas, retour en 2D avec un message. Vagues decoratives (eau3d.js, mer3d.js), avec
  * un bouton pour les couper ; ce choix vaut pour toutes les cartes du navigateur.
  * Donnees, servies tuile par tuile par le programme lui-meme (hydro_serveur/cartes.py) :
@@ -38,6 +41,7 @@ const ZOOM_BATEAU = 15;
 const ZOOM_BATEAU_3D = 20.4;
 const INCLINAISON_3D = 76;
 const HAUTEUR_LIBRE_3D = 0.3;        // part du haut de la vue laissee au paysage
+const HAUTEUR_LIBRE_SUIVI = 0.35;    // 2D, avant vers le haut : montrer surtout ce qui vient
 const ZOOM_POINT = { "2d": 12, "3d": 15 };   // en dessous, le bateau est un point
 const RAYON_BALISE_M = 0.9, HAUTEUR_BALISE_M = 1.8;
 const ZOOM_BALISE_3D = 17.5;         // plus pres, la balise est un volume a sa vraie taille
@@ -55,6 +59,9 @@ const PAS_DEGAGE_M = 20;             // deplacement du bateau avant de le refair
 const BATIMENTS = ["in", ["get", "kind"], ["literal", ["building", "building_part"]]];
 const FINESSE_MAX = 2;               // pixels par point : au-dela, cher et invisible
 const CONSTANTE_CAMERA_MS = 900;     // la camera tourne avec le bateau, en douceur
+const CONSTANTE_RATTRAPAGE_MS = 250; // retour au bateau apres un geste
+const RATTRAPAGE_MAX_DEG = 0.02;     // plus loin (2 km), le retour est immediat
+const REGARD_MS = 4000;              // vue tournee a la main : duree avant de revenir derriere
 const DUREE_MESSAGE_MS = 8000;
 const ATTRIBUTION = '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>';
 const ATTRIBUTION_RELIEF = 'Relief : <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md" target="_blank" rel="noopener">Terrain Tiles, SRTM, EU-DEM (Copernicus)</a>';
@@ -163,10 +170,10 @@ function geojsonBalises(liste) {
   return [point, rond].map((features) => ({ type: "FeatureCollection", features }));
 }
 
-/* Boutons de la carte : "Centrer" (remet la carte sur le bateau et la fait suivre) , le
- * passage 2D / 3D et, en 3D, les vagues */
+/* Boutons de la carte : suivre le bateau, le remettre au centre, le passage 2D / 3D et, en 3D,
+ * les vagues */
 class Commandes {
-  constructor(surCentrer, surMode, surVagues) {
+  constructor(surSuivre, surCentrer, surMode, surVagues) {
     const bouton = (texte, titre, surClic) => {
       const b = document.createElement("button");
       b.type = "button";
@@ -176,7 +183,9 @@ class Commandes {
       b.addEventListener("click", surClic);
       return b;
     };
-    this.centrer = bouton("Centrer", "Centrer la carte sur le bateau et le suivre", surCentrer);
+    this.suivre = bouton("Suivre", "Rester derrière le bateau, même quand il avance et tourne", surSuivre);
+    this.suivre.hidden = true;             // montre des qu'une page donne un bateau
+    this.centrer = bouton("Centrer", "Remettre le bateau au centre de la carte", surCentrer);
     this.mode = bouton("3D", "", surMode);
     this.eau = bouton("Vagues", "Vagues décoratives, dessinées d'après le tangage et le roulis mesurés", surVagues);
     this.eau.hidden = true;
@@ -184,7 +193,7 @@ class Commandes {
   onAdd() {
     this.div = document.createElement("div");
     this.div.className = "maplibregl-ctrl maplibregl-ctrl-group";
-    this.div.append(this.centrer, this.mode, this.eau);
+    this.div.append(this.suivre, this.centrer, this.mode, this.eau);
     return this.div;
   }
   onRemove() { this.div.remove(); }
@@ -194,6 +203,7 @@ class Commandes {
     this.mode.title = mode === "3d" ? "Vue de dessus, plus légère pour l'appareil" : "Vue en 3D";
     this.eau.hidden = mode !== "3d" || enCours;
   }
+  suivi(oui) { this.suivre.setAttribute("aria-pressed", String(oui)); }
   vagues(oui) { this.eau.setAttribute("aria-pressed", String(oui)); }
 }
 
@@ -218,7 +228,14 @@ export function creerCarte(conteneur, { defaut = "2d", cle = null, surMode = nul
   let etiquettes2d = [];      // noms de rues, commerces... : illisibles en vue inclinee
   let degage = null;          // centre du cercle sans batiments, et s'il en a retire
   let relief = false;         // le serveur a le relief
-  let derriere = true;        // 3D : camera derriere le bateau
+  let derriere = false;       // la carte tourne avec le bateau (3D : camera derriere lui)
+  let demande = false;        // suivi demande par le bouton : garde en passant en 2D
+  let rattraper = false;      // revenir en douceur au bateau, d'ou que soit la carte
+  let retard = null;          // ce qu'il en reste, { lon, lat }
+  let regard = 0;             // fin de la derniere rotation a la main
+  let tourne = false;         // rotation a la main en cours
+  let zoomAuCentre = false;
+  let suite = 0;              // prochaine image demandee par la camera
   let geste = false;          // l'utilisateur zoome ou tourne : ne pas lui reprendre la camera
   let dernierCadre = 0;
 
@@ -233,7 +250,7 @@ export function creerCarte(conteneur, { defaut = "2d", cle = null, surMode = nul
   let pointPose = false;
   let perdu = false;
 
-  const commandes = new Commandes(() => centrer(), () => {
+  const commandes = new Commandes(() => basculerSuivi(), () => centrer(), () => {
     const voulu = mode === "3d" ? "2d" : "3d";
     garderChoix(cle, voulu);
     changerMode(voulu);
@@ -260,7 +277,22 @@ export function creerCarte(conteneur, { defaut = "2d", cle = null, surMode = nul
     if (duree) setTimeout(() => m.remove(), duree);
   }
 
-  /* Camera : centre sur le bateau ; en 3D, tourne doucement pour rester derriere lui */
+  const suivi = () => suivre && derriere;
+
+  /* Bouton et gestes d'apres l'etat du suivi : zoomer ne doit pas ecarter la carte du bateau */
+  function refleter() {
+    commandes.suivi(suivi());
+    const auCentre = suivre && !!connue;
+    if (!prete || auCentre === zoomAuCentre) return;
+    zoomAuCentre = auCentre;
+    for (const g of [carte.scrollZoom, carte.touchZoomRotate]) {
+      g.disable();
+      g.enable(auCentre ? { around: "center" } : undefined);
+    }
+  }
+
+  /* Camera : centre sur le bateau ; tourne doucement pour rester derriere lui (2D sans suivi :
+   * revient au nord). Redemande une image tant qu'elle n'est pas en place. */
   function suivreBateau() {
     const vue = { center: [position.lon, position.lat] };
     const mur = performance.now();
@@ -272,11 +304,28 @@ export function creerCarte(conteneur, { defaut = "2d", cle = null, surMode = nul
       cadree = true;
     } else if (!suivre || geste) {
       return;
-    } else if (mode === "3d" && derriere && attitude.cap !== null) {
-      const ecart = ecartCap(carte.getBearing(), attitude.cap);
-      vue.bearing = carte.getBearing() + ecart * (1 - Math.exp(-dt / CONSTANTE_CAMERA_MS));
+    }
+    let bouge = false;
+    if (rattraper) {
+      const c = carte.getCenter();
+      retard = { lon: c.lng - position.lon, lat: c.lat - position.lat };
+      if (Math.hypot(retard.lon, retard.lat) > RATTRAPAGE_MAX_DEG) retard = null;
+      rattraper = false;
+    }
+    if (retard) {
+      const k = Math.exp(-dt / CONSTANTE_RATTRAPAGE_MS);
+      retard = { lon: retard.lon * k, lat: retard.lat * k };
+      if (Math.hypot(retard.lon, retard.lat) < 1e-7) retard = null;      // 1 cm
+      else { vue.center = [position.lon + retard.lon, position.lat + retard.lat]; bouge = true; }
+    }
+    const cap = derriere ? attitude.cap : mode === "2d" ? 0 : null;
+    if (cap !== null && vue.bearing === undefined && mur - regard > REGARD_MS) {
+      const ecart = ecartCap(carte.getBearing(), cap);
+      vue.bearing = Math.abs(ecart) < 0.05 ? cap : carte.getBearing() + ecart * (1 - Math.exp(-dt / CONSTANTE_CAMERA_MS));
+      bouge ||= Math.abs(ecart) >= 0.05;
     }
     carte.jumpTo(vue);
+    if (bouge && !suite) suite = requestAnimationFrame(() => { suite = 0; appliquer(); });
   }
 
   /* Le bateau est montre par un point (de loin), le modele (3D) ou la fleche (2D). Position
@@ -294,6 +343,7 @@ export function creerCarte(conteneur, { defaut = "2d", cle = null, surMode = nul
   }
 
   function appliquer() {
+    refleter();
     if (!prete) return;
     const en3d = mode === "3d";
     if (position) {
@@ -365,7 +415,12 @@ export function creerCarte(conteneur, { defaut = "2d", cle = null, surMode = nul
     carte.keyboard.disableRotation();
     carte.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
     carte.addControl(commandes, "top-left");
-    carte.on("dragstart", () => { suivre = false; });
+    carte.on("dragstart", () => {
+      suivre = demande = false;
+      refleter();
+    });
+    // moveend : la carte glisse encore un peu apres le geste
+    carte.on("dragend", () => carte.once("moveend", () => { if (mode === "2d" && !suivre) remettreAuNord(); }));
     carte.on("zoom", () => { if (prete) montrerBateau(); });
     if (surPointer) carte.on("click", (e) => surPointer({ lat: e.lngLat.lat, lon: e.lngLat.lng }));
     // originalEvent : geste de l'utilisateur, pas un mouvement fait par ce module
@@ -373,13 +428,20 @@ export function creerCarte(conteneur, { defaut = "2d", cle = null, surMode = nul
       carte.on(g + "start", (e) => {
         if (!e.originalEvent) return;
         geste = true;
-        if (g === "rotate") derriere = false;
+        if (g === "rotate") tourne = true;
       });
-      carte.on(g + "end", () => { geste = false; });
+      carte.on(g + "end", () => {
+        if (geste) rattraper = true;
+        geste = false;
+        if (!tourne || g !== "rotate") return;
+        tourne = false;
+        regard = performance.now();
+        setTimeout(appliquer, REGARD_MS + 50);
+      });
     }
     new ResizeObserver(() => {
       carte.resize();
-      if (mode === "3d") carte.setPadding(margesVue());
+      carte.setPadding(margesVue());
     }).observe(conteneur);
     // L'appareil peut reprendre la carte graphique (page en arriere-plan, memoire). MapLibre
     // refait la carte a son retour, sauf la couche du bateau
@@ -516,10 +578,23 @@ export function creerCarte(conteneur, { defaut = "2d", cle = null, surMode = nul
     montrerBateau();
   }
 
-  /* En 3D, le bateau se place sous le milieu de la vue : le paysage garde le haut */
+  /* En 3D ou suivi, le bateau se place sous le milieu de la vue : le paysage garde le haut */
   function margesVue() {
-    return { top: mode === "3d" ? conteneur.clientHeight * HAUTEUR_LIBRE_3D : 0,
-      bottom: 0, left: 0, right: 0 };
+    const part = mode === "3d" ? HAUTEUR_LIBRE_3D : suivi() ? HAUTEUR_LIBRE_SUIVI : 0;
+    return { top: conteneur.clientHeight * part, bottom: 0, left: 0, right: 0 };
+  }
+
+  /* 2D : applique les marges sans que la carte bouge a l'ecran ; suivreBateau fait le reste */
+  function changerMarges() {
+    const padding = margesVue();
+    const center = carte.unproject([conteneur.clientWidth / 2, (padding.top + conteneur.clientHeight) / 2]);
+    carte.jumpTo({ center, padding });
+    rattraper = true;
+  }
+
+  function remettreAuNord() {
+    changerMarges();
+    if (carte.getBearing()) carte.easeTo({ bearing: 0, duration: 400 });
   }
 
   /* cadrer = false : la camera reste ou elle est */
@@ -543,16 +618,16 @@ export function creerCarte(conteneur, { defaut = "2d", cle = null, surMode = nul
     }
     if (mode3d) carte.setLight({ anchor: "map", position: [1.2, 200, 35], intensity: 0.3 });
     if (!cadrer) return;
+    derriere = mode3d || demande;
     if (mode3d) {
       carte.setMaxPitch(80);
-      derriere = true;
       const ici = suivre ? connue : null;
       carte.jumpTo({ pitch: INCLINAISON_3D,
         padding: margesVue(), ...(ici ? { zoom: ZOOM_BATEAU_3D,
           center: [ici.lon, ici.lat], bearing: attitude.cap ?? 0 }
           : cadree ? {} : { zoom: ZOOM_ATTENTE_3D }) });
     } else {
-      carte.jumpTo({ pitch: 0, bearing: 0, padding: margesVue(),
+      carte.jumpTo({ pitch: 0, bearing: suivi() ? attitude.cap ?? 0 : 0, padding: margesVue(),
         ...(suivre && connue ? { zoom: Math.min(carte.getZoom(), ZOOM_BATEAU) } : {}) });
       carte.setMaxPitch(0);
     }
@@ -584,9 +659,23 @@ export function creerCarte(conteneur, { defaut = "2d", cle = null, surMode = nul
     appliquer();
   }
 
-  function centrer() {
+  function basculerSuivi() {
+    if (suivi()) {
+      suivre = derriere = demande = false;
+      if (prete && mode === "2d") remettreAuNord();
+      refleter();
+    } else {
+      centrer(true);
+    }
+    surMode?.(mode);
+  }
+
+  function centrer(suivi = false) {
     suivre = true;
-    derriere = true;
+    demande = suivi;
+    derriere = suivi || mode === "3d";
+    regard = 0;
+    refleter();
     if (!prete) return;
     // position perdue : la derniere connue, ou au moins la fin de la trace
     const fin = points.findLast((p) => p);
@@ -596,8 +685,15 @@ export function creerCarte(conteneur, { defaut = "2d", cle = null, surMode = nul
       carte.jumpTo({ center: ici, pitch: INCLINAISON_3D,
         zoom: Math.max(carte.getZoom(), ZOOM_BATEAU_3D - 2), bearing: attitude.cap ?? carte.getBearing() });
       appliquer();
+      return;
+    }
+    const zoom = Math.max(carte.getZoom(), suivi ? ZOOM_BATEAU : ZOOM_POINT["2d"]);
+    changerMarges();
+    if (position) {
+      if (zoom !== carte.getZoom()) carte.jumpTo({ zoom });
+      appliquer();
     } else {
-      carte.easeTo({ center: ici, zoom: Math.max(carte.getZoom(), ZOOM_POINT["2d"]), duration: 400 });
+      carte.easeTo({ center: ici, zoom, bearing: suivi ? attitude.cap ?? 0 : 0, duration: 400 });
     }
   }
 
@@ -607,6 +703,7 @@ export function creerCarte(conteneur, { defaut = "2d", cle = null, surMode = nul
       connue = nouvelle ?? connue;
       attitude = { cap: angles?.cap ?? null, roulis: angles?.roulis ?? null, tangage: angles?.tangage ?? null,
         hauteur: angles?.hauteur ?? null };
+      commandes.suivre.hidden = false;
       appliquer();
     },
     trace(nouveaux) {
@@ -623,7 +720,7 @@ export function creerCarte(conteneur, { defaut = "2d", cle = null, surMode = nul
       if (!montres.some((p) => p)) return;
       aCadrer = montres;
       cadree = true;
-      suivre = false;
+      suivre = demande = false;
       appliquer();
     },
     balises(liste) {
@@ -632,7 +729,7 @@ export function creerCarte(conteneur, { defaut = "2d", cle = null, surMode = nul
       parcoursAJour = false;
       appliquer();
     },
-    centrer,
+    centrer: () => centrer(),
     retirer() {
       position = connue = null;
       bateau3d?.retirer();
@@ -640,10 +737,14 @@ export function creerCarte(conteneur, { defaut = "2d", cle = null, surMode = nul
       traceAJour = completeAJour = false;
       aCadrer = null;
       cadree = false;           // le prochain bateau sera cadre et suivi
-      suivre = derriere = true;
+      suivre = true;
+      derriere = mode === "3d" || demande;
+      retard = null;
+      rattraper = false;
       appliquer();
     },
     mode: () => mode,
+    suivi,
     moteur: () => carte,        // pages de verification seulement
   };
 }

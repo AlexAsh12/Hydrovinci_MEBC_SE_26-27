@@ -168,8 +168,8 @@ function dessiner() {
     roulis: attitude.roulis, tangage: attitude.tangage,
   });
   batteries(recu.batteries?.liste, recu.batteries?.max);
-  // 3D : mouvement continu ; 2D : un dessin par message suffit, et menage l'appareil
-  if (carte.mode() === "3d" && lissage.anime(t)) planifier();
+  // 3D ou suivi : mouvement continu ; sinon un dessin par message suffit, et menage l'appareil
+  if ((carte.mode() === "3d" || carte.suivi()) && lissage.anime(t)) planifier();
 }
 
 /* --- flux ------------------------------------------------------------------------------------ */
