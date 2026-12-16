@@ -21,6 +21,7 @@
 #include "env.h"
 #include "kalman_vitesse.h"
 #include "protocole.h"
+#include "satellites.h"
 #include "sim_analyse.h"
 #include "sim_moteur.h"
 #include "sms_commandes.h"
@@ -505,6 +506,37 @@ static void trames_esp(void)
     printf("  %ld trames decodees, %lu rejetees par le CRC\n", trames, (unsigned long)d.erreurs_crc);
 }
 
+/* Phrases NMEA au hasard, avec une somme juste une fois sur deux */
+static void satellites(void)
+{
+    static const char *const bouts[] = {"GPGSV", "BDGSV", "XXGSV", "GPGGA", ",", ",", ",", ",1", ",2", ",9", ",07",
+                                        ",2147483647", ",-1", ",31", "*", "$", "\r\n"};
+    satellites_t s;
+    sat_init(&s);
+    uint64_t t = 1000;
+    for (long i = 0; i < 400000L * facteur; ++i) {
+        char l[220];
+        size_t n = 0;
+        l[n++] = '$';
+        for (uint32_t k = entre(40); k > 0; --k) {
+            const char *b = k % 13 == 0 ? bouts[entre(17)] : bouts[entre(14)];
+            if (n == 1) b = bouts[entre(4)];
+            if (n + strlen(b) > sizeof l - 8) break;
+            memcpy(l + n, b, strlen(b));
+            n += strlen(b);
+        }
+        unsigned char somme = (unsigned char)entre(2);
+        for (size_t k = 1; k < n; ++k) somme ^= (unsigned char)l[k];
+        n += (size_t)snprintf(l + n, sizeof l - n, "*%02X\r\n", somme);
+        if (entre(10) == 0) l[entre((uint32_t)n)] = (char)hasard();
+        sat_recevoir(&s, l, n, t);
+        t += entre(50);
+        const int c = sat_captes(&s, t);
+        VERIF(c >= -1 && c <= SAT_NB_SYSTEMES * 9 * 5);
+        VERIF(s.n < sizeof s.ligne);
+    }
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 1) facteur = atoi(argv[1]) > 0 ? atoi(argv[1]) : 1;
@@ -513,6 +545,7 @@ int main(int argc, char **argv)
     moteur_fou();
     calculs();
     trames_esp();
+    satellites();
     printf("RESULTAT : %ld verifications, %ld echec(s)\n", verifs, echecs);
     return echecs ? 1 : 0;
 }
