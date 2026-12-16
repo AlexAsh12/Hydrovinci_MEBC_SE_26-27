@@ -15,6 +15,13 @@ NOM = "boite_000001_0-1.jsonl"
 Usage = collections.namedtuple("Usage", "total used free")
 
 
+@pytest.fixture(autouse=True)
+def place_abondante(monkeypatch):
+    """La place libre du dossier temporaire de la machine de test ne compte pas (sur la Pi,
+    /tmp est un tmpfs plus petit que le seuil de 2000 Mo) ; les tests de place la remplacent."""
+    monkeypatch.setattr(imports.shutil, "disk_usage", lambda _: Usage(10**13, 0, 10**13))
+
+
 class FauxImporteur:
     """De vraies Commandes qui notent chaque requete `importer`."""
 
