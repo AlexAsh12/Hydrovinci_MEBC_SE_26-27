@@ -81,7 +81,8 @@ def test_pages_historique(tmp_path):
 def test_pages_administration(tmp_path):
     """Sections d'administration : modules servis en JavaScript, onglets dans la page."""
     modules = ("admin.js", "admin_outils.js", "admin_sorties.js", "admin_imports.js",
-               "admin_messages.js", "admin_membres.js", "admin_sante.js", "admin_journal.js")
+               "admin_messages.js", "admin_membres.js", "admin_sante.js", "admin_journal.js",
+               "bateau.js", "ecran.js", "etat_bateau.js", "flux_direct.js", "message_pilote.js")
     with TestClient(_app(tmp_path), base_url="http://localhost") as c:
         for nom in modules:
             r = c.get("/" + nom)
@@ -90,7 +91,7 @@ def test_pages_administration(tmp_path):
             assert r.headers["cache-control"] == "no-cache", nom
         page = c.get("/").text
         assert "./admin.js" in page
-        for vue in ("sorties", "balises", "imports", "messages", "membres", "sante", "journal"):
+        for vue in ("bateau", "ecran", "sorties", "balises", "imports", "messages", "membres", "sante", "journal"):
             assert f'data-vue="{vue}"' in page, vue
             assert f'id="vue-{vue}"' in page, vue
 

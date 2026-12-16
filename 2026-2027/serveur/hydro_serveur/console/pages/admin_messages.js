@@ -1,18 +1,23 @@
 /*
- * Section Messages : historique des messages envoyes au pilote (qui, quand, ce que le
- * bateau a repondu). L'envoi se fait depuis la vue Direct.
+ * Section Messages : envoi d'un message au pilote, et historique (qui, quand, ce que le
+ * bateau a repondu).
  */
 import { api } from "./api.js";
 import { el, vider, dateSecondes, dire, messageErreur, erreurSession, cycle } from "./admin_outils.js";
+import { creerMessagePilote } from "./message_pilote.js";
 
 const vie = cycle();
 let racine = null;
+let envoi = null;
 
 function creer() {
   racine = document.getElementById("contenu-messages");
+  const panneau = el("div", { classe: "panneau pilote" });
+  envoi = creerMessagePilote(panneau, charger);
   racine.append(
+    panneau,
     el("div", { classe: "ligne" },
-      el("p", { classe: "doux", texte: "Les 100 derniers messages envoyés au pilote (l'envoi se fait depuis le Direct)." }),
+      el("p", { classe: "doux", texte: "Les 100 derniers messages envoyés." }),
       el("button", { type: "button", texte: "Actualiser", surClic: () => charger() })),
     el("p", { id: "etat-historique-messages", classe: "etat-commande", role: "status" }),
     el("div", { classe: "liste-admin" },
@@ -55,6 +60,7 @@ async function charger() {
 export function demarrerMessages() {
   if (!racine) creer();
   arreterMessages();
+  envoi.chargerPrets();
   charger();
 }
 

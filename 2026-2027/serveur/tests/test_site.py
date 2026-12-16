@@ -508,7 +508,7 @@ def test_pages_compressees_et_en_tetes(tmp_path):
         csp = r.headers["content-security-policy"]
         assert "default-src 'none'" in csp and "http" not in csp and "unsafe-eval" not in csp
         assert "set-cookie" not in r.headers
-        for url in ("/lib/three/three.module.js", "/carte.js", "/eau3d.js", "/houle.js",
+        for url in ("/lib/three/three.module.js", "/carte.js", "/eau3d.js", "/mer3d.js", "/houle.js",
                     "/modeles/bateau.glb"):
             brut = c.get(url, headers={"Accept-Encoding": "identity"})
             with c.stream("GET", url, headers={"Accept-Encoding": "gzip"}) as r:

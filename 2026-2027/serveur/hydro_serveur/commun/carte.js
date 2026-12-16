@@ -23,7 +23,7 @@
  * 2D : vue de dessus, legere ; rien de la 3D n'est charge (ni three.js, ni modele, ni relief).
  * 3D : vue inclinee, relief, batiments en volume, bateau 3D (bateau3d.js). La camera reste
  * derriere le bateau ; la tourner a la main la libere, "Centrer" la remet derriere. Si la 3D
- * ne demarre pas, retour en 2D avec un message. Vagues decoratives de pres (eau3d.js), avec
+ * ne demarre pas, retour en 2D avec un message. Vagues decoratives (eau3d.js, mer3d.js), avec
  * un bouton pour les couper ; ce choix vaut pour toutes les cartes du navigateur.
  * Donnees, servies tuile par tuile par le programme lui-meme (hydro_serveur/cartes.py) :
  * <donnees>/carte/fond.pmtiles et relief.pmtiles (3D). Sans eux : un fond uni ou plat, le bateau
@@ -290,7 +290,7 @@ export function creerCarte(conteneur, { defaut = "2d", cle = null, surMode = nul
     if (enFleche !== marqueurPose) { if (enFleche) marqueur.addTo(carte); else marqueur.remove(); }
     pointPose = enPoint;
     marqueurPose = enFleche;
-    bateau3d?.montrer(mode === "3d" && !enPoint);
+    bateau3d?.montrer(mode === "3d", mode === "3d" && !!connue && !enPoint);
   }
 
   function appliquer() {
@@ -499,16 +499,17 @@ export function creerCarte(conteneur, { defaut = "2d", cle = null, surMode = nul
     degage = { centre: ici, actif: proches };
   }
 
-  /* Sous les noms des balises : l'eau animee les voilerait */
+  /* Sous les balises : la mer animee les voilerait */
   function ajouterBateau3d(b) {
     if (carte.getLayer("bateau-3d")) return;
-    carte.addLayer(b.couche, carte.getLayer("balises-noms") ? "balises-noms" : undefined);
+    carte.addLayer(b.couche, "balises");
   }
 
   async function poserBateau3d() {
     const nouveau = await chargerBateau3d();
     if (!prete) throw new Error("contexte WebGL perdu");
     ajouterBateau3d(nouveau);
+    if (connue) nouveau.placer(connue, attitude);      // meme si la position vient d'etre perdue
     nouveau.perdu(perdu);
     nouveau.vagues(vagues);
     bateau3d = nouveau;
@@ -545,14 +546,14 @@ export function creerCarte(conteneur, { defaut = "2d", cle = null, surMode = nul
     if (mode3d) {
       carte.setMaxPitch(80);
       derriere = true;
-      const suivi = suivre && position;
+      const ici = suivre ? connue : null;
       carte.jumpTo({ pitch: INCLINAISON_3D,
-        padding: margesVue(), ...(suivi ? { zoom: ZOOM_BATEAU_3D,
-          center: [position.lon, position.lat], bearing: attitude.cap ?? 0 }
+        padding: margesVue(), ...(ici ? { zoom: ZOOM_BATEAU_3D,
+          center: [ici.lon, ici.lat], bearing: attitude.cap ?? 0 }
           : cadree ? {} : { zoom: ZOOM_ATTENTE_3D }) });
     } else {
       carte.jumpTo({ pitch: 0, bearing: 0, padding: margesVue(),
-        ...(suivre && position ? { zoom: Math.min(carte.getZoom(), ZOOM_BATEAU) } : {}) });
+        ...(suivre && connue ? { zoom: Math.min(carte.getZoom(), ZOOM_BATEAU) } : {}) });
       carte.setMaxPitch(0);
     }
   }
@@ -586,13 +587,17 @@ export function creerCarte(conteneur, { defaut = "2d", cle = null, surMode = nul
   function centrer() {
     suivre = true;
     derriere = true;
-    if (!prete || !position) return;
+    if (!prete) return;
+    // position perdue : la derniere connue, ou au moins la fin de la trace
+    const fin = points.findLast((p) => p);
+    const ici = connue ? [connue.lon, connue.lat] : fin;
+    if (!ici) { messageCarte("Position du bateau inconnue pour l'instant.", DUREE_MESSAGE_MS / 2); return; }
     if (mode === "3d") {
-      carte.jumpTo({ center: [position.lon, position.lat], pitch: INCLINAISON_3D,
+      carte.jumpTo({ center: ici, pitch: INCLINAISON_3D,
         zoom: Math.max(carte.getZoom(), ZOOM_BATEAU_3D - 2), bearing: attitude.cap ?? carte.getBearing() });
       appliquer();
     } else {
-      carte.easeTo({ center: [position.lon, position.lat], duration: 400 });
+      carte.easeTo({ center: ici, zoom: Math.max(carte.getZoom(), ZOOM_POINT["2d"]), duration: 400 });
     }
   }
 

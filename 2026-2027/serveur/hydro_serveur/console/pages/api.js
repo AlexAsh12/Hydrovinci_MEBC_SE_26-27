@@ -106,6 +106,14 @@ export async function obtenir(chemin, { signal } = {}) {
   return r;
 }
 
+/* GET dont la page veut la Response telle quelle, meme en erreur (copie de l'ecran du bateau) ;
+ * gardee par le navigateur si le serveur le permet. 401 : retour a la connexion. */
+export async function demander(chemin) {
+  const r = await fetch(chemin, { headers: entetes() });
+  if (r.status === 401) sessionPerdue();
+  return r;
+}
+
 /* Lit un flux text/event-stream par fetch (EventSource ne sait pas envoyer l'en-tete
  * Authorization). surEvenement(objet) pour chaque bloc "data:" JSON ; surOuvert() une
  * fois la reponse acceptee. Rend la main a la fin du flux ; leve une erreur sinon

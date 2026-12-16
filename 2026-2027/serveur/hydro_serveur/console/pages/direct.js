@@ -4,28 +4,27 @@
  * priorite Wi-Fi / 4G. Les evenements ne font que noter l'etat ; le dessin se fait au
  * plus une fois par image (requestAnimationFrame), quel que soit le debit du flux.
  */
-import { api, ErreurApi, heureServeur, lireFlux } from "./api.js";
+import { api, ErreurApi, heureServeur } from "./api.js";
 import { creerCarte } from "./carte.js";
 import { creerCourbes } from "./courbes.js";
+import { CadenceGps, duree, etat4g, etatBateau, etatEsp, etatInternet, NOMS_LIEN, texteCadence } from "./etat_bateau.js";
+import { SORTES_SERVEUR, suivreDirect } from "./flux_direct.js";
 import { creerInstruments } from "./instruments.js";
 import { Lissage } from "./lissage.js";
+import { creerMessagePilote } from "./message_pilote.js";
 import { creerSimulation } from "./simulation.js";
 
 const $ = (id) => document.getElementById(id);
 
-const MESSAGE_MAX_OCTETS = 300;
 const PERIODE_ETAT_MS = 30000;      // relecture de /api/etat (Suivi permanent, liaison)
                                     // R20 : seulement page visible ; le flux, lui, ne
                                     // prolonge pas la session (onglet oublie : fin en 1 h)
 const PERIODE_HORLOGE_MS = 1000;    // age du dernier evenement, glissement des courbes
-const ATTENTE_MIN_MS = 1000, ATTENTE_MAX_MS = 30000;
 const TRACE_MAX = 4000;             // au-dela, la moitie ancienne est decimee
 const PAS_TRACE_M = 2;
 const ECART_SORTIE_MS = 15 * 60000; // un trou plus long : nouvelle sortie
 const HISTOIRE_TRACE_MS = 3 * 3600000;
 const DUREE_ALERTE_MS = 15000;
-const SORTES_SERVEUR = new Set(["liaison", "direct", "console"]);
-const NOMS_LIEN = { wifi: "Wi-Fi", "4g": "4G", filaire: "Ethernet", autre: "autre lien" };
 const ALERTES = {
   1: (v) => "Température haute : " + (v / 100).toFixed(1) + " °C",
   2: (v) => "Cellule basse : " + (v / 1000).toFixed(3) + " V",
@@ -37,7 +36,7 @@ const ALERTES = {
 let vue = null;          // carte, instruments, courbes : crees une fois
 const derniers = new Map();
 let generation = 0;      // chaque demarrage incremente : les boucles d'avant s'arretent
-let controle = null;
+let arreterFlux = null;
 let minuteries = [];
 let surVisibilite = null;
 let image = 0;
@@ -49,6 +48,7 @@ let dernierBateauMs = null;      // heure (serveur) du dernier evenement du bate
 let decalageHorloge = 0;         // ajoute a heureServeur() pour ne jamais etre avant un evenement
 let etat = { direct_public: null, suivi_permanent: null };
 let trace = [];
+const cadence = new CadenceGps();
 const lissage = new Lissage();       // 3D : mouvement continu entre deux mesures
 let tracePrechargee = false;
 let finAlerte = 0;
@@ -108,19 +108,7 @@ function dessiner() {
 
 /* --- bandeau de liaison ------------------------------------------------------------- */
 
-function duree(ms) {
-  const s = Math.max(0, Math.round(ms / 1000));
-  if (s < 60) return s + " s";
-  if (s < 3600) return Math.floor(s / 60) + " min " + String(s % 60).padStart(2, "0");
-  if (s < 86400) return Math.floor(s / 3600) + " h " + String(Math.floor((s % 3600) / 60)).padStart(2, "0");
-  return Math.floor(s / 86400) + " j";
-}
-
-function barres(rssi) {
-  if (typeof rssi !== "number" || rssi < 0 || rssi === 99) return "?";
-  const n = rssi >= 20 ? 4 : rssi >= 15 ? 3 : rssi >= 10 ? 2 : rssi >= 2 ? 1 : 0;
-  return "▂▄▆█".slice(0, n) + "·".repeat(4 - n);
-}
+function pastille(id, { texte: v, classe }) { const e = $(id); texte(e, v); classes(e, classe); }
 
 function majBandeau(t) {
   const elConsole = $("etat-console");
@@ -129,40 +117,22 @@ function majBandeau(t) {
   else if (etatConsole === "connexion") { texte(elConsole, "Console : connexion…"); classes(elConsole, "attention"); }
   else { texte(elConsole, "Console ok"); classes(elConsole, "ok"); }
 
-  const liaison = derniers.get("liaison");
-  const enLigne = collecteur && etatConsole === "ok" && liaison && liaison.connecte;
-  const elBateau = $("etat-bateau");
-  texte(elBateau, enLigne ? "Bateau en ligne" : "Bateau hors ligne");
-  classes(elBateau, enLigne ? "ok" : "mauvais");
+  const bateau = collecteur && etatConsole === "ok" ? etatBateau(derniers, t)
+    : { texte: "Bateau : —", classe: "", enLigne: false };
+  pastille("etat-bateau", bateau);
   texte($("etat-age"), dernierBateauMs === null ? "aucun événement reçu"
     : "dernier événement il y a " + duree(t - dernierBateauMs));
+  pastille("etat-esp", etatEsp(derniers, t, bateau.enLigne));
 
   const r = derniers.get("reseau");
-  const elReseau = $("etat-reseau");
-  if (!r) { texte(elReseau, "Internet : —"); classes(elReseau, ""); }
-  else {
-    const nom = NOMS_LIEN[r.actif];
-    let txt = nom ? "Internet : " + nom : "Internet : aucun";
-    const secours = nom && (r.actif === "wifi" || r.actif === "4g") && r.actif !== r.priorite;
-    if (secours) txt += " (secours)";
-    texte(elReseau, txt);
-    classes(elReseau, !nom ? "mauvais" : secours ? "attention" : "ok");
-    for (const b of document.querySelectorAll("#choix-reseau button")) {
-      b.classList.toggle("choisi", b.dataset.priorite === r.priorite);
-    }
+  pastille("etat-reseau", etatInternet(r));
+  for (const b of document.querySelectorAll("#choix-reseau button")) {
+    b.classList.toggle("choisi", !!r && b.dataset.priorite === r.priorite);
   }
-
-  const s = derniers.get("sim");
-  const elSim = $("etat-sim");
-  if (!s) { texte(elSim, "4G : —"); classes(elSim, ""); }
-  else if (!s.actif) { texte(elSim, "4G désactivée"); classes(elSim, ""); }
-  else if (!s.present) { texte(elSim, "4G absente"); classes(elSim, "attention"); }
-  else if (s.carte !== "prete") { texte(elSim, "SIM : " + s.carte); classes(elSim, "attention"); }
-  else if (!s.reseau) { texte(elSim, "4G : pas de réseau " + barres(s.signal)); classes(elSim, "attention"); }
-  else {
-    texte(elSim, (s.techno || "4G") + " " + barres(s.signal) + (s.operateur ? " " + s.operateur : ""));
-    classes(elSim, "ok");
-  }
+  pastille("etat-sim", etat4g(derniers.get("sim")));
+  const g = derniers.get("gps"), hz = cadence.hz(t);
+  pastille("etat-gps", hz !== null ? { texte: "GPS " + texteCadence(hz), classe: "ok" }
+    : { texte: g && !g.fix ? "GPS : recherche…" : "GPS : —", classe: g && !g.fix ? "attention" : "" });
 
   if (finAlerte && performance.now() > finAlerte) { $("alerte").hidden = true; finAlerte = 0; }
 }
@@ -241,6 +211,8 @@ function surEvenement(ev) {
       montrerDirectPublic(!!ev.allume);
       return;
     case "liaison":
+    case "presence":
+    case "etat":
     case "reseau":
     case "sim":
       planifier("bandeau");
@@ -249,6 +221,7 @@ function surEvenement(ev) {
       montrerAlerte(ev);
       return;
     case "gps":
+      cadence.ajouter(ev);
       if (ev.fix) {
         ajouterPoint(ev);
         if (typeof ev.ts === "number") lissage.position(ev.ts, ev.lat, ev.lon, ev.cap >= 0 ? ev.cap : null);
@@ -281,32 +254,6 @@ function montrerAlerte(m) {
   el.classList.toggle("critique", m.niveau >= 3);
   el.hidden = false;
   finAlerte = performance.now() + DUREE_ALERTE_MS;
-}
-
-/* --- flux ----------------------------------------------------------------------------- */
-
-function attendre(ms) { return new Promise((ok) => setTimeout(ok, ms)); }
-
-async function suivreFlux(gen) {
-  let attente = ATTENTE_MIN_MS;
-  while (gen === generation) {
-    controle = new AbortController();
-    etatConsole = "connexion";
-    planifier("bandeau");
-    try {
-      await lireFlux("/api/direct", surEvenement, {
-        signal: controle.signal,
-        surOuvert: () => { attente = ATTENTE_MIN_MS; etatConsole = "ok"; planifier("bandeau"); },
-      });
-    } catch (e) {
-      if (e instanceof ErreurApi && e.statut === 401) return;   // retour a la connexion
-    }
-    if (gen !== generation) return;
-    etatConsole = "perdue";
-    planifier("bandeau");
-    await attendre(attente);
-    attente = Math.min(attente * 2, ATTENTE_MAX_MS);
-  }
 }
 
 /* --- commandes ------------------------------------------------------------------------ */
@@ -379,45 +326,6 @@ async function basculerSuivi() {
   if (r) montrerSuivi(r.suivi_permanent);
 }
 
-const encodeur = new TextEncoder();
-function majCompteur() {
-  const texteMessage = $("texte-message").value;
-  const n = encodeur.encode(texteMessage).length;
-  const el = $("compteur-message");
-  texte(el, n + " / " + MESSAGE_MAX_OCTETS + " octets");
-  el.classList.toggle("trop", n > MESSAGE_MAX_OCTETS);
-  $("envoyer-message").disabled = n > MESSAGE_MAX_OCTETS || !texteMessage.trim();
-}
-
-async function envoyerMessage(e) {
-  e.preventDefault();
-  const champ = $("texte-message");
-  const texteMessage = champ.value;
-  if (!texteMessage.trim() || encodeur.encode(texteMessage).length > MESSAGE_MAX_OCTETS) return;
-  $("envoyer-message").disabled = true;
-  const r = await commande("/api/message", { texte: texteMessage }, $("etat-message"), "Envoi…");
-  if (r) {
-    if (champ.value === texteMessage) champ.value = "";
-    messageCommande($("etat-message"), "Affiché au pilote (" + new Date().toLocaleTimeString("fr-FR") + ").");
-  }
-  majCompteur();
-}
-
-async function chargerMessagesPrets() {
-  let prets;
-  try { prets = await api("/api/messages/prets"); } catch { return; }
-  const zone = $("messages-prets");
-  zone.replaceChildren();
-  for (const m of prets || []) {
-    const b = document.createElement("button");
-    b.type = "button";
-    b.textContent = m;
-    b.title = "Mettre ce texte dans le message";
-    b.addEventListener("click", () => { $("texte-message").value = m; majCompteur(); $("texte-message").focus(); });
-    zone.append(b);
-  }
-}
-
 /* Balises du parcours : relues a l'ouverture de la vue et avec l'etat */
 async function lireBalises() {
   try { vue.carte.balises((await api("/api/balises")).balises); } catch { /* gardees telles quelles */ }
@@ -436,6 +344,7 @@ function creerVue() {
       surPointer: (p) => vue.simulation.pointer(p) }),
     instruments: creerInstruments($("instruments")),
     courbes: creerCourbes($("courbes")),
+    messages: creerMessagePilote($("envoi-direct")),
   };
   vue.simulation = creerSimulation($("simulation"), $("bandeau-simulation"), () => {
     vue.carte.retirer();             // la carte se recadre sur le nouvel endroit
@@ -443,12 +352,9 @@ function creerVue() {
   });
   $("bascule-direct").addEventListener("click", basculerDirect);
   $("bascule-suivi").addEventListener("click", basculerSuivi);
-  $("texte-message").addEventListener("input", majCompteur);
-  $("formulaire-message").addEventListener("submit", envoyerMessage);
   for (const b of document.querySelectorAll("#choix-reseau button")) {
     b.addEventListener("click", () => choisirReseau(b.dataset.priorite));
   }
-  majCompteur();
 }
 
 export function demarrerDirect() {
@@ -459,8 +365,12 @@ export function demarrerDirect() {
   tracePrechargee = false;
   lireEtat();
   lireBalises();
-  chargerMessagesPrets();
-  suivreFlux(gen);
+  vue.messages.chargerPrets();
+  arreterFlux = suivreDirect(surEvenement, (e) => {
+    if (gen !== generation) return;
+    etatConsole = e;
+    planifier("bandeau");
+  });
   minuteries = [
     setInterval(() => { if (!document.hidden) { lireEtat(); lireBalises(); } }, PERIODE_ETAT_MS),
     setInterval(() => planifier("bandeau", "courbes", "instruments"), PERIODE_HORLOGE_MS),
@@ -474,8 +384,8 @@ export function arreterDirect() {
   generation++;
   if (image) cancelAnimationFrame(image);   // les zones sales seront dessinees au retour
   image = 0;
-  if (controle) controle.abort();
-  controle = null;
+  if (arreterFlux) arreterFlux();
+  arreterFlux = null;
   minuteries.forEach(clearInterval);
   minuteries = [];
   if (surVisibilite) document.removeEventListener("visibilitychange", surVisibilite);

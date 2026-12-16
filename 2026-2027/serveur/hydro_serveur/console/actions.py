@@ -1,6 +1,6 @@
 """Actions de la console : commandes du collecteur et ordres au bateau.
 
-Seule la console ecrit vers le bateau (`POST /message`, `POST /reseau`). Chaque POST
+Seule la console ecrit vers le bateau (`POST /message`, `POST /reseau`, `POST /gps`). Chaque POST
 valide va au journal, une fois la reponse connue, avec le membre, son identite Tailscale
 et l'issue : "ok": true, ou "erreur"."""
 import asyncio

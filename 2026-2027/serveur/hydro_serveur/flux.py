@@ -73,17 +73,23 @@ class EtatLien:
     connecte: bool = False
     reseau: str | None = None
     dernier_ms: int | None = None
+    # le bateau repond ; reste vrai entre deux sondages en 4G (lien coupe expres).
+    # None : pas encore essaye
+    en_ligne: bool | None = None
+    contact_ms: int | None = None      # derniere ligne recue, photo comprise
 
 
 class Lien:
     def __init__(self, url: str, sur_evenement: Callable[[dict, bool], None],
                  sur_etat: Callable[[EtatLien], None], decision: Callable[[str | None], bool],
                  maintenant: Callable[[], int], silence_s: float = SILENCE_S,
-                 sondage_s: float = SONDAGE_S, hote: str | None = None) -> None:
+                 sondage_s: float = SONDAGE_S, hote: str | None = None,
+                 sur_presence: Callable[[EtatLien], None] | None = None) -> None:
         self._url = url
         self._entetes = {"Host": hote} if hote else None
         self._sur_evenement = sur_evenement
         self._sur_etat = sur_etat
+        self._sur_presence = sur_presence
         self._decision = decision
         self._maintenant = maintenant
         self._silence_s = silence_s
@@ -109,6 +115,7 @@ class Lien:
                         if echecs:
                             journal.info("lien bateau retabli apres %d echec(s)", echecs)
                         echecs = 0
+                        self.etat.contact_ms = self._maintenant()
                         self._fixer_connecte(True)
                         sondage = await self._lire(reponse)
                 except (httpx.HTTPError, OSError) as erreur:
@@ -127,6 +134,8 @@ class Lien:
                     echecs += 1
                     pause = delai_reconnexion(echecs)
                 self._fixer_connecte(False)
+                if not connecte:            # coupure breve deja reparee : le bateau reste en ligne
+                    self._fixer_presence(False)
                 await self._attendre(pause)
 
     async def _lire(self, reponse: httpx.Response) -> bool:
@@ -135,6 +144,7 @@ class Lien:
         photo = Photo()
         photo_finie = False
         async for ligne in reponse.aiter_lines():
+            self.etat.contact_ms = self._maintenant()
             donnees = analyseur.ligne(ligne)
             if donnees is None:
                 continue
@@ -149,6 +159,8 @@ class Lien:
                 self.etat.reseau = ev.get("actif")
             if not p:
                 self.etat.dernier_ms = ts
+            if ev["t"] == "reseau" or not p:     # pas des la connexion : on note par quel reseau
+                self._fixer_presence(True)
             try:
                 self._sur_evenement(ev, p)
             except Exception:
@@ -166,6 +178,17 @@ class Lien:
             self._sur_etat(self.etat)
         except Exception:
             journal.exception("lien bateau : echec de la notification d'etat")
+
+    def _fixer_presence(self, en_ligne: bool) -> None:
+        if self.etat.en_ligne == en_ligne:
+            return
+        self.etat.en_ligne = en_ligne
+        if self._sur_presence is None:
+            return
+        try:
+            self._sur_presence(self.etat)
+        except Exception:
+            journal.exception("lien bateau : echec de la notification de presence")
 
     async def _attendre(self, delai: float) -> None:
         """Attend delai secondes, ou moins si reveil est mis ; vide reveil ensuite."""

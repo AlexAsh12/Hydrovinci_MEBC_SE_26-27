@@ -264,6 +264,11 @@ cp -r "$ICI/hydro_serveur" /opt/hydro-serveur/hydro_serveur
 find /opt/hydro-serveur/hydro_serveur -name __pycache__ -type d -prune -exec rm -rf {} +
 chown -R root:root /opt/hydro-serveur/hydro_serveur
 chmod -R u=rwX,go=rX /opt/hydro-serveur/hydro_serveur
+# Page du bateau, pour la copie de son ecran dans la console
+rm -rf /opt/hydro-serveur/ecran
+cp -r "$ICI/../pi0/web" /opt/hydro-serveur/ecran
+chown -R root:root /opt/hydro-serveur/ecran
+chmod -R u=rwX,go=rX /opt/hydro-serveur/ecran
 install -m 0644 -o root -g root "$ICI/requirements.txt" /opt/hydro-serveur/requirements.txt
 install -m 0755 -o root -g root "$ICI/sauvegarder.sh" /opt/hydro-serveur/sauvegarder.sh
 if [ ! -x /opt/hydro-serveur/venv/bin/python ]; then

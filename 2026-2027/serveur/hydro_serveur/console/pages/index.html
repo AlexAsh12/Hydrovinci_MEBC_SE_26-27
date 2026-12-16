@@ -36,6 +36,8 @@
     <nav class="onglets" aria-label="Vues">
       <button type="button" class="onglet actif" data-vue="direct" aria-current="page">Direct</button>
       <button type="button" class="onglet" data-vue="historique">Historique</button>
+      <button type="button" class="onglet" data-vue="bateau">Bateau</button>
+      <button type="button" class="onglet" data-vue="ecran">Écran</button>
       <span class="separateur" aria-hidden="true"></span>
       <button type="button" class="onglet" data-vue="sorties">Sorties</button>
       <button type="button" class="onglet" data-vue="balises">Balises</button>
@@ -53,6 +55,8 @@
       <span id="etat-console" class="pastille">Console : connexion…</span>
       <span id="etat-bateau" class="pastille">Bateau : —</span>
       <span id="etat-age" class="pastille discret">—</span>
+      <span id="etat-esp" class="pastille">ESP32 : —</span>
+      <span id="etat-gps" class="pastille">GPS : —</span>
       <span id="etat-reseau" class="pastille">Internet : —</span>
       <span id="etat-sim" class="pastille">4G : —</span>
     </div>
@@ -88,16 +92,7 @@
       <div id="courbes" class="panneau courbes"></div>
       <div class="panneau pilote">
         <h2>Message au pilote</h2>
-        <form id="formulaire-message">
-          <textarea id="texte-message" rows="2" maxlength="600"
-                    placeholder="Texte affiché sur l'écran du bateau"></textarea>
-          <div class="ligne">
-            <span id="compteur-message" class="compteur">0 / 300 octets</span>
-            <button id="envoyer-message" class="principal" type="submit" disabled>Envoyer</button>
-          </div>
-          <div id="messages-prets" class="prets"></div>
-          <p id="etat-message" class="etat-commande" role="status"></p>
-        </form>
+        <div id="envoi-direct"></div>
         <h2>Priorité Internet du bateau</h2>
         <div id="choix-reseau" class="choix" role="group" aria-label="Priorité Internet">
           <button type="button" data-priorite="wifi">Wi-Fi</button>
@@ -167,6 +162,16 @@
     </div>
   </section>
 
+  <section id="vue-bateau" class="vue vue-admin" hidden>
+    <h1 class="titre-vue">Bateau</h1>
+    <div id="contenu-bateau" class="pile"></div>
+  </section>
+
+  <section id="vue-ecran" class="vue" hidden>
+    <h1 class="titre-vue">Écran du bateau</h1>
+    <div id="contenu-ecran" class="pile"></div>
+  </section>
+
   <section id="vue-sorties" class="vue vue-admin" hidden>
     <h1 class="titre-vue">Sorties</h1>
     <div id="contenu-sorties" class="pile"></div>
@@ -220,12 +225,16 @@
   import { lancer } from "./connexion.js";
   import { demarrerDirect, arreterDirect } from "./direct.js";
   import { demarrerHistorique, arreterHistorique } from "./rejeu.js";
+  import { demarrerBateau, arreterBateau } from "./bateau.js";
+  import { demarrerEcran, arreterEcran } from "./ecran.js";
   import { sectionsAdmin } from "./admin.js";
 
   // Une vue a la fois : quitter une vue arrete ses flux, minuteries et images
   const vues = {
     direct: { demarrer: demarrerDirect, arreter: arreterDirect },
     historique: { demarrer: demarrerHistorique, arreter: arreterHistorique },
+    bateau: { demarrer: demarrerBateau, arreter: arreterBateau },
+    ecran: { demarrer: demarrerEcran, arreter: arreterEcran },
     ...sectionsAdmin,
   };
   let active = "direct";

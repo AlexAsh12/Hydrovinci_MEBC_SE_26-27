@@ -10,7 +10,8 @@
 import * as THREE from "./lib/three/three.module.js";
 import { GLTFLoader } from "./lib/three/GLTFLoader.js";
 import { MercatorCoordinate } from "./lib/maplibre-gl.mjs";
-import { creerEau } from "./eau3d.js";
+import { creerEau, RAYON_M } from "./eau3d.js";
+import { creerMer } from "./mer3d.js";
 
 const MODELE = new URL("modeles/bateau.glb", import.meta.url).href;
 const TOUR_TERRE_M = 40075016.686;
@@ -62,16 +63,18 @@ export async function creerBateau3d({ couleurEau, surLenteur = null }) {
   scene.add(bateau);
   const eau = creerEau(longueur, soleil.position, couleurEau);
   scene.add(eau.objet);
+  const mer = creerMer(MercatorCoordinate, soleil.position, eau.couleur, eau.rides);
 
   const camera = new THREE.Camera();
   const local = new THREE.Matrix4();
   let carte = null, rendu = null;
-  let position = null, altitude = 0, visible = false;
+  let position = null, altitude = 0, visible = false, paysage = false;
   const surface = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
   let reveil = 0, vuA = 0, images = 0, duree = 0, patient = false;
 
   /* Les vagues demandent une image apres l'autre, meme sans nouvelle mesure */
   function animer() {
+    if (!carte.getContainer().clientWidth) return;       // onglet de la console cache
     const maintenant = performance.now(), ecart = maintenant - vuA;
     vuA = maintenant;
     if (ecart < 2000) { images++; duree += ecart; } else images = duree = 0;
@@ -81,6 +84,31 @@ export async function creerBateau3d({ couleurEau, surLenteur = null }) {
       if (lent && !patient) { eau.vouloir(false); surLenteur?.(); return; }
     }
     if (!reveil) reveil = setTimeout(() => { reveil = 0; carte.triggerRepaint(); }, PAUSE_VAGUES_MS);
+  }
+
+  function metresParPixel(lat) {
+    return (TOUR_TERRE_M * Math.cos(lat * RAD)) / (512 * 2 ** carte.getZoom());
+  }
+
+  /* Place le bateau et l'eau autour de lui ; rend ce qu'il faut savoir du disque d'eau */
+  function dessinerBateau(args) {
+    // relue a chaque image : les tuiles du relief arrivent apres le bateau (un lac peut
+    // etre a 200 m d'altitude)
+    const sol = carte.queryTerrainElevation([position.lon, position.lat]);
+    if (Number.isFinite(sol)) altitude = sol; else if (!carte.getTerrain()) altitude = 0;
+    const m = MercatorCoordinate.fromLngLat([position.lon, position.lat], altitude);
+    const u = m.meterInMercatorCoordinateUnits();
+    const mParPx = metresParPixel(position.lat);
+    const echelle = Math.max(1, tailleMin(carte.getZoom()) * mParPx / longueur);
+    bateau.scale.setScalar(echelle);
+    // x est, y haut, z sud (metres) -> Mercator (x est, y sud, z haut)
+    local.set(u, 0, 0, m.x, 0, 0, u, m.y, 0, u, 0, m.z, 0, 0, 0, 1);
+    camera.projectionMatrix.fromArray(args.defaultProjectionData.mainMatrix).multiply(local);
+    camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
+    const { hauteur, opaque, opacite } = eau.avancer(carte, m, u, echelle, camera.projectionMatrixInverse);
+    bateau.position.y = hauteur;
+    surface.constant = opaque ? 100 : 0;         // l'eau animee cache elle-meme la carene
+    return { m, rayon: RAYON_M, opacite };
   }
 
   return {
@@ -93,30 +121,25 @@ export async function creerBateau3d({ couleurEau, surLenteur = null }) {
         rendu.autoClear = false;
         // ce qui est sous l'eau (carene, jambe du moteur) ne se voit pas
         rendu.clippingPlanes = [surface];
-        map.on("sourcedata", (e) => { if (e.sourceId === "fond" && e.tile) eau.tuiles(); });
+        map.on("sourcedata", (e) => {
+          if (!e.tile) return;
+          if (e.sourceId === "fond") eau.tuiles();
+          if (e.sourceId === "fond" || e.sourceId === "relief") mer.tuiles();
+        });
       },
       render(gl, args) {
-        if (!visible || !position || !rendu) return;
-        // relue a chaque image : les tuiles du relief arrivent apres le bateau (un lac peut
-        // etre a 200 m d'altitude)
-        const sol = carte.queryTerrainElevation([position.lon, position.lat]);
-        if (Number.isFinite(sol)) altitude = sol; else if (!carte.getTerrain()) altitude = 0;
-        const m = MercatorCoordinate.fromLngLat([position.lon, position.lat], altitude);
-        const u = m.meterInMercatorCoordinateUnits();
-        const mParPx = TOUR_TERRE_M * Math.cos(position.lat * RAD) / (512 * 2 ** carte.getZoom());
-        const echelle = Math.max(1, tailleMin(carte.getZoom()) * mParPx / longueur);
-        bateau.scale.setScalar(echelle);
-        // x est, y haut, z sud (metres) -> Mercator (x est, y sud, z haut)
-        local.set(u, 0, 0, m.x, 0, 0, u, m.y, 0, u, 0, m.z, 0, 0, 0, 1);
-        camera.projectionMatrix.fromArray(args.defaultProjectionData.mainMatrix).multiply(local);
-        camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
-        const { hauteur, opaque, anime } = eau.avancer(carte, m, u, echelle, camera.projectionMatrixInverse);
-        bateau.position.y = hauteur;
-        surface.constant = opaque ? 100 : 0;         // l'eau animee cache elle-meme la carene
+        if (!paysage || !rendu) return;
+        const vagues = eau.passer();
+        const bord = visible && position ? dessinerBateau(args) : null;
+        const matrice = args.defaultProjectionData.mainMatrix;
         rendu.resetState();
-        rendu.render(scene, camera);
+        if (eau.voulue) {
+          const c = carte.getCenter();
+          const distance = (metresParPixel(c.lat) * carte.getCanvas().clientHeight) / (2 * Math.tan((carte.getVerticalFieldOfView() * RAD) / 2));
+          if (mer.dessiner(rendu, matrice, carte, distance, { ...vagues, disque: bord })) animer();
+        }
+        if (bord) rendu.render(scene, camera);
         rendu.resetState();
-        if (anime) animer();
       },
     },
     /* Angles en degres (cf. carte.js) ; inconnus : bateau a plat, cap garde */
@@ -141,7 +164,7 @@ export async function creerBateau3d({ couleurEau, surLenteur = null }) {
       rendu?.dispose();
       rendu = null;
     },
-    montrer(oui) { visible = oui; },
+    montrer(en3d, bateau) { paysage = en3d; visible = bateau; },
     perdu(oui) {
       gltf.scene.traverse((o) => {
         if (!o.isMesh) return;

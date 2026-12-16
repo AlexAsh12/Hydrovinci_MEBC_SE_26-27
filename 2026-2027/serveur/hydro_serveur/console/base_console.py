@@ -8,6 +8,8 @@ import sqlite3
 import time
 from pathlib import Path
 
+from ..base import reglage, regler  # noqa: F401 - meme table "reglages" que complet.db
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS membres (id INTEGER PRIMARY KEY, nom TEXT UNIQUE NOT NULL,
     cree_ms INTEGER NOT NULL, actif INTEGER NOT NULL DEFAULT 1);
@@ -24,6 +26,7 @@ CREATE TABLE IF NOT EXISTS journal (id INTEGER PRIMARY KEY, ts INTEGER NOT NULL,
     tailscale TEXT, action TEXT NOT NULL, detail TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, membre TEXT,
     texte TEXT NOT NULL, statut TEXT NOT NULL, erreur TEXT);
+CREATE TABLE IF NOT EXISTS reglages (cle TEXT PRIMARY KEY, valeur TEXT NOT NULL);
 """
 
 

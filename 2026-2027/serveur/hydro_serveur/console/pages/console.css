@@ -187,6 +187,8 @@ h2 { font-size: 1rem; margin: 0 0 0.5em; }
 
 /* --- pilote --- */
 .pilote form { display: flex; flex-direction: column; gap: 0.5em; margin-bottom: 1em; }
+.vue-admin .pilote { grid-area: auto; }
+.vue-admin .pilote form { margin: 0; }
 .compteur { color: var(--doux); font-size: 0.9em; font-variant-numeric: tabular-nums; }
 .compteur.trop { color: var(--mauvais); font-weight: 600; }
 .prets { display: flex; flex-wrap: wrap; gap: 0.4em; }
@@ -299,3 +301,22 @@ dialog.confirmation { width: min(28rem, calc(100vw - 2rem)); }
 .ligne-sante strong.attention, .grand-nombre.attention { color: var(--attention); }
 .ligne-sante strong.doux, .grand-nombre.doux { color: var(--doux); }
 .grand-nombre { font-size: 2rem; font-weight: 650; font-variant-numeric: tabular-nums; }
+.grand-nombre.moyen { font-size: 1.3rem; line-height: 1.25; }
+.grand-nombre.ok { color: var(--ok); }
+
+/* --- onglet Bateau --- */
+#contenu-bateau .cartes { align-items: start; }
+#contenu-bateau .ligne-sante strong { text-align: right; }
+.carte-sante label { display: flex; flex-direction: column; gap: 0.2em; font-size: 0.9em; color: var(--doux); }
+.carte-sante summary { cursor: pointer; color: var(--accent); }
+.carte-sante details[open] summary { margin-bottom: 0.5em; }
+.frise { position: relative; height: 1.8em; border-radius: 4px; background: #e6ebf0; overflow: hidden; }
+.frise span { position: absolute; top: 0; bottom: 0; min-width: 1px; }
+.frise .ok { background: var(--ok); } .frise .mauvais { background: var(--mauvais); } .frise .doux { background: #b6c1cc; }
+.historique-presence { max-height: 22rem; overflow: auto; }
+
+/* --- onglet Ecran --- */
+.zone-ecran { min-width: 0; }
+.boite-ecran { overflow: hidden; border-radius: var(--rayon); background: #0a0f15; box-shadow: 0 0 0 1px var(--bord); }
+.boite-ecran iframe { border: 0; display: block; transform-origin: 0 0; }
+.choix-taille select { width: auto; }

@@ -19,7 +19,7 @@ from .. import cartes
 from ..collecteur import maintenant_ms
 from ..config import Config, ConfigConsole
 from ..pages import Pages, entetes_page
-from . import actions, base_console, historique, imports, sante
+from . import actions, base_console, bateau, ecran, historique, imports, sante
 from .acces import Acces, exiger_session, limiter_corps, verifier_origine
 from .direct import Direct, route_direct
 
@@ -32,16 +32,18 @@ SANS_CADRE = {"X-Frame-Options": "DENY", "Content-Security-Policy": "frame-ances
 
 
 def interdire_cadre(app: ASGIApp) -> ASGIApp:
-    """Middleware : en-tetes SANS_CADRE sur toutes les reponses."""
+    """Middleware : en-tetes SANS_CADRE sur toutes les reponses, sauf la copie de l'ecran du
+    bateau (/ecran/), que la console montre dans un cadre de sa propre page."""
     async def garde(scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
             await app(scope, receive, send)
             return
+        ajouts = ecran.ENTETES if scope["path"].startswith("/ecran/") else SANS_CADRE
 
         async def envoyer(message: Message) -> None:
             if message["type"] == "http.response.start":
                 entetes = MutableHeaders(scope=message)
-                for nom, valeur in SANS_CADRE.items():
+                for nom, valeur in ajouts.items():
                     entetes[nom] = valeur
             await send(message)
         await app(scope, receive, envoyer)
@@ -79,10 +81,10 @@ def creer_app(cfg: Config, cfgc: ConfigConsole, *,
     async def lifespan(app: Starlette):
         conn = base_console.ouvrir(cfgc.dossier_console / "console.db")
         app.state.console_db = conn
-        bateau = httpx.AsyncClient(
+        client = httpx.AsyncClient(
             timeout=actions.DELAI_S,
             headers={"Host": cfg.hote_bateau} if cfg.hote_bateau else None)
-        app.state.bateau = bateau
+        app.state.bateau = client
         direct = Direct(cfg.adresse_complet, cfg.adresse_commandes)
         app.state.direct = direct
         tache = asyncio.create_task(direct.tourner()) if demarrer_direct else None
@@ -94,7 +96,7 @@ def creer_app(cfg: Config, cfgc: ConfigConsole, *,
             if tache is not None:
                 tache.cancel()
                 await asyncio.gather(tache, return_exceptions=True)
-            await bateau.aclose()
+            await client.aclose()
             conn.close()
 
     acces = Acces(cfgc, maintenant)
@@ -104,6 +106,8 @@ def creer_app(cfg: Config, cfgc: ConfigConsole, *,
         Route("/", index),
         *cartes.routes,
         *actions.routes,
+        *bateau.routes,
+        *ecran.routes,
         *historique.routes,
         *imports.routes,
         *sante.routes,

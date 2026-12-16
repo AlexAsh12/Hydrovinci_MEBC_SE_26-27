@@ -1,7 +1,7 @@
 """Bateau simule : sert un fichier de boite noire comme flux SSE du bateau.
 
 Meme comportement que pi0/src/tableau_bord.c : GET /flux (flux SSE avec photo de l'etat
-courant), POST /message et POST /reseau (proteges par l'en-tete X-Hydrovinci).
+courant), GET /trace, POST /message, /reseau et /gps (proteges par l'en-tete X-Hydrovinci).
 
     python -m hydro_serveur.simulateur --fichier F [--vitesse 1] [--hote 127.0.0.1]
                                        [--port 8090] [--boucle] [--reseau wifi|4g]
@@ -45,6 +45,7 @@ class Simulateur:
         self._reseau = reseau
         self.messages: list[str] = []
         self.priorites: list[str] = []
+        self.cadences: list[str] = []
         self.connexions = 0
         self._derniers: dict[str, str] = {}
         self._clients: dict[asyncio.Queue, asyncio.Task] = {}
@@ -139,13 +140,16 @@ class Simulateur:
             await self._repondre(ecrivain, "404 Not Found")
         elif methode == "GET" and chemin == "/flux":
             await self._flux(lecteur, ecrivain)
-        elif methode == "POST" and chemin in ("/message", "/reseau"):
+        elif methode == "GET" and chemin == "/trace":
+            await self._repondre(ecrivain, "200 OK", b'{"points":[]}')
+        elif methode == "POST" and chemin in ("/message", "/reseau", "/gps"):
             await self._post(chemin, entetes, lecteur, ecrivain)
         else:
             await self._repondre(ecrivain, "404 Not Found")
 
-    async def _repondre(self, ecrivain, statut: str) -> None:
-        ecrivain.write(f"HTTP/1.1 {statut}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".encode())
+    async def _repondre(self, ecrivain, statut: str, corps: bytes = b"") -> None:
+        ecrivain.write(f"HTTP/1.1 {statut}\r\nContent-Length: {len(corps)}\r\n"
+                       "Connection: close\r\n\r\n".encode() + corps)
         await ecrivain.drain()
 
     async def _post(self, chemin, entetes, lecteur, ecrivain) -> None:
@@ -171,6 +175,11 @@ class Simulateur:
                 await self._repondre(ecrivain, "400 Bad Request")
                 return
             self.messages.append(texte)
+        elif chemin == "/gps":
+            if texte not in ("1", "2", "5", "10"):
+                await self._repondre(ecrivain, "400 Bad Request")
+                return
+            self.cadences.append(texte)
         else:
             if texte not in ("wifi", "4g"):
                 await self._repondre(ecrivain, "400 Bad Request")

@@ -15,7 +15,7 @@ import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
-from . import balises, base, importation, public, sorties
+from . import balises, base, importation, presence, public, sorties
 from .config import Config, ErreurConfig, charger
 from .flux import SILENCE_S, SONDAGE_S, EtatLien, Lien, faut_il_rester
 from .local import Canal, Commandes, adresse_reelle, ouvrir_serveur
@@ -114,7 +114,8 @@ class Collecteur:
             "balises_publiques": self._cmd_balises_publiques,
         })
         self._lien = Lien(config.url_flux, self._sur_evenement, self._sur_etat, self._decision,
-                          maintenant, silence_s, sondage_s, hote=config.hote_bateau)
+                          maintenant, silence_s, sondage_s, hote=config.hote_bateau,
+                          sur_presence=self._sur_presence)
         self._serveurs: list[asyncio.Server] = []
         self._taches: list[asyncio.Task] = []
 
@@ -129,6 +130,9 @@ class Collecteur:
         self._suivi_permanent = base.reglage(self._connc, "suivi_permanent", "0") == "1"
         if self._direct_public:
             self._depuis = int(base.reglage(self._connc, "direct_public_depuis"))
+        # l'arret du serveur est note, sinon le bateau paraitrait en ligne pendant ce temps
+        if trou := presence.trou(self._connc, self._maintenant()):
+            self._tampon.append((trou, "serveur"))
         c.dossier_import.mkdir(parents=True, exist_ok=True)
         for nom, adresse, groupe, sur_client in (
                 ("complet", c.adresse_complet, c.groupe_complet, self._canal_complet.servir),
@@ -167,6 +171,7 @@ class Collecteur:
         try:
             if self._connc is not None and self._connp is not None:
                 await self.vider()
+                self._noter_vivant()
         finally:
             for conn in (self._connc, self._connp):
                 if conn is not None:
@@ -202,6 +207,11 @@ class Collecteur:
                               self._config.fuseau)
         self._spectateurs = {i: t for i, t in self._spectateurs.items()
                              if maintenant - t <= SPECTATEUR_MS}
+        self._noter_vivant()
+
+    def _noter_vivant(self) -> None:
+        with self._connc:
+            base.regler(self._connc, presence.VIVANT, str(self._maintenant()))
 
     # --- direct du bateau ---
 
@@ -240,6 +250,14 @@ class Collecteur:
     def _sur_etat(self, etat: EtatLien) -> None:
         self._diffuser({"t": "liaison", "ts": self._maintenant(), "connecte": etat.connecte,
                         "reseau": etat.reseau, "dernier_ms": etat.dernier_ms}, "serveur")
+
+    def _sur_presence(self, etat: EtatLien) -> None:
+        """Le bateau repond de nouveau, ou ne repond plus : depuis son dernier signe de vie."""
+        maintenant = self._maintenant()
+        ts = maintenant if etat.en_ligne or etat.contact_ms is None else etat.contact_ms
+        self._diffuser({"t": "presence", "ts": ts, "en_ligne": etat.en_ligne,
+                        "reseau": etat.reseau}, "serveur")
+        journal.info("bateau %s", "en ligne" if etat.en_ligne else "hors ligne")
 
     def _annoncer_direct(self, ts: int, enregistrer: bool = True) -> None:
         """Etat du Direct public, sur les deux canaux meme quand il vient de s'eteindre."""
@@ -360,7 +378,7 @@ class Collecteur:
         e = self._lien.etat
         return {"liaison": {"connecte": e.connecte, "reseau": e.reseau, "dernier_ms": e.dernier_ms},
                 "direct_public": self._direct_public, "suivi_permanent": self._suivi_permanent,
-                "spectateurs": self._spectateurs_actifs()}
+                "spectateurs": self._spectateurs_actifs(), "en_ligne": e.en_ligne}
 
     async def _cmd_direct_public(self, req: dict) -> dict:
         allume = _booleen(req, "allume")

@@ -5,15 +5,15 @@
  *   - il laisse voir la carte dessous (la trace) et s'efface vers son bord : pas de couture ;
  *   - il n'existe que sur l'eau de la carte : un masque est dessine d'apres ses polygones ;
  *   - en moyenne, il a la couleur de l'eau de la carte (couleurEau).
+ * Plus loin, mer3d.js prend le relais.
  */
 import * as THREE from "./lib/three/three.module.js";
 import { Suivi, VAGUES, penteMer } from "./houle.js";
 
-const RAYON_M = 95;
+export const RAYON_M = 95;
 const ANNEAUX = 72, PARTS = 96;
 const LONGUEUR_TANGAGE = 2.1, LONGUEUR_ROULIS = 1.5;      // vagues portees, en longueurs de bateau
 const ECHELLE = { pleine: 1.6, nulle: 3.2 };   // bateau agrandi (vu de loin) : plus de vagues
-const FIGE_MS = 1500;          // mesures arretees (pause, liaison perdue) : l'eau s'arrete aussi
 const MASQUE_PX = 256, MASQUE_M = 256;         // un pixel par metre
 const MASQUE_PAS_M = 12, MASQUE_PERIODE_MS = 1000;
 
@@ -150,16 +150,19 @@ function creerRides() {
   return t;
 }
 
-/* Ou est l'eau autour du bateau, d'apres les tuiles deja chargees par la carte */
-class Masque {
-  constructor() {
+/* Ou est l'eau autour d'un point, d'apres les tuiles deja chargees par la carte. Un carre de
+ * px pixels ; reduit : l'image sert aussi en plus petit (vue de loin) */
+export class Masque {
+  constructor(px, reduit = false) {
+    this.px = px;
+    this.metres = 0;
     this.toile = document.createElement("canvas");
-    this.toile.width = this.toile.height = MASQUE_PX;
-    this.ctx = this.toile.getContext("2d", { willReadFrequently: true });
+    this.toile.width = this.toile.height = px;
+    this.ctx = this.toile.getContext("2d", { willReadFrequently: !reduit });
     this.texture = new THREE.CanvasTexture(this.toile);
     this.texture.flipY = false;
-    this.texture.generateMipmaps = false;
-    this.texture.minFilter = THREE.LinearFilter;
+    this.texture.generateMipmaps = reduit;
+    this.texture.minFilter = reduit ? THREE.LinearMipmapLinearFilter : THREE.LinearFilter;
     this.centre = null;          // { x, y } Mercator, et u : unites par metre
     this.vu = -Infinity;
     this.aRefaire = true;        // des tuiles sont arrivees
@@ -177,22 +180,27 @@ class Masque {
     if (loin < MASQUE_M / 4 && maintenant - this.vu < MASQUE_PERIODE_MS) return;
     this.vu = maintenant;
     this.aRefaire = false;
+    this.dessiner(carte, m, u, MASQUE_M);
+    this.pixels = this.ctx.getImageData(0, 0, this.px, this.px).data;
+  }
+
+  dessiner(carte, m, u, metres) {
     this.centre = { x: m.x, y: m.y, u };
+    this.metres = metres;
     const c = this.ctx;
     c.globalCompositeOperation = "source-over";
     c.fillStyle = "#000";
-    c.fillRect(0, 0, MASQUE_PX, MASQUE_PX);
+    c.fillRect(0, 0, this.px, this.px);
     if (carte.getSource("fond")) {
       this.remplir(carte, "water", undefined, "#fff");
       this.remplir(carte, "landuse", ["==", ["get", "kind"], "pier"], "#000");
     }
-    this.pixels = c.getImageData(0, 0, MASQUE_PX, MASQUE_PX).data;
     this.texture.needsUpdate = true;
   }
 
   remplir(carte, couche, filter, couleur) {
     const c = this.ctx, { x: cx, y: cy, u } = this.centre;
-    const px = MASQUE_PX / (MASQUE_M * u), milieu = MASQUE_PX / 2;
+    const px = this.px / (this.metres * u), milieu = this.px / 2;
     c.fillStyle = couleur;
     for (const { geometry: g } of carte.querySourceFeatures("fond", { sourceLayer: couche, filter })) {
       const polygones = g.type === "Polygon" ? [g.coordinates] : g.type === "MultiPolygon" ? g.coordinates : [];
@@ -204,7 +212,7 @@ class Masque {
           if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
           return [x, y];
         }));
-        if (x1 < 0 || y1 < 0 || x0 > MASQUE_PX || y0 > MASQUE_PX) continue;
+        if (x1 < 0 || y1 < 0 || x0 > this.px || y0 > this.px) continue;
         c.beginPath();
         for (const t of traces) { t.forEach(([x, y], i) => (i ? c.lineTo(x, y) : c.moveTo(x, y))); c.closePath(); }
         c.fill("evenodd");
@@ -224,7 +232,7 @@ class Masque {
 const lisse = (v) => { const t = Math.min(1, Math.max(0, v)); return t * t * (3 - 2 * t); };
 
 export function creerEau(longueur, versSoleil, couleurEau) {
-  const masque = new Masque();
+  const masque = new Masque(MASQUE_PX);
   const uniforms = {
     vagues: { value: VAGUES.map((v) => new THREE.Vector4(v.kx, v.kz, 0, 0)) },
     portee: { value: new THREE.Vector4(0, 1, 1, 1) }, pentes: { value: new THREE.Vector4() },
@@ -247,12 +255,15 @@ export function creerEau(longueur, versSoleil, couleurEau) {
   let voulue = false;
   let mesure = null, mesureA = -Infinity;       // derniere mesure, et quand elle a change
   let origine = null;
-  let dernier = 0, temps = 0;
+  let dernier = 0, pas = 0, temps = 0;
   let montee = null, montees = 0;               // hauteur mesuree (m), et sa taille recente
   let sousBateau = 0;                           // 0 : a terre, 1 : sur l'eau
 
   return {
     objet,
+    rides: uniforms.rides.value,
+    couleur: uniforms.couleur.value,
+    get voulue() { return voulue; },
     vouloir(oui) { voulue = oui; masque.aRefaire = true; },
     tuiles() { masque.aRefaire = true; },
     mesurer(position, cap, r, t, h) {
@@ -270,20 +281,25 @@ export function creerEau(longueur, versSoleil, couleurEau) {
         uniforms.portee.value.y = Math.cos((cap * Math.PI) / 180);
       }
     },
-    /* A chaque image : regle l'eau et rend { hauteur } du bateau, { opaque } si elle cache la
-     * carene, { anime } s'il faut redessiner. m : position Mercator, u : unites par metre. */
-    avancer(carte, m, u, echelle, matriceInverse) {
-      const rien = { hauteur: (montee ?? 0) * echelle, opaque: false, anime: false };
-      const vue = 1 - lisse((echelle - ECHELLE.pleine) / (ECHELLE.nulle - ECHELLE.pleine));
-      objet.visible = false;
-      if (!voulue || vue <= 0) { dernier = 0; return rien; }
+    /* A chaque image, avec ou sans bateau : le temps passe */
+    passer() {
       const maintenant = performance.now();
       const dt = dernier ? Math.min((maintenant - dernier) / 1000, 0.1) : 0;
       dernier = maintenant;
-      const anime = maintenant - mesureA < FIGE_MS;
-      if (anime) temps += dt;
+      if (voulue) temps += dt;
+      pas = dt;
+      return { temps, force: penteMer(Math.hypot(tangage.agitation, 0.5 * roulis.agitation)) };
+    },
+    /* A chaque image avec bateau : regle l'eau et rend { hauteur } du bateau, { opaque } si elle cache la
+     * carene, { opacite } du disque. m : position Mercator, u : unites par metre. */
+    avancer(carte, m, u, echelle, matriceInverse) {
+      const rien = { hauteur: (montee ?? 0) * echelle, opaque: false, opacite: 0 };
+      const vue = 1 - lisse((echelle - ECHELLE.pleine) / (ECHELLE.nulle - ECHELLE.pleine));
+      objet.visible = false;
+      if (!voulue || vue <= 0) return rien;
+      const dt = pas;
 
-      masque.suivre(carte, m, u, maintenant);
+      masque.suivre(carte, m, u, performance.now());
       const ecart = masque.decalage(m);
       sousBateau += (masque.eau(ecart) - sousBateau) * (dt ? 1 - Math.exp(-dt / 0.4) : 1);
       // les vagues s'aplatissent avant que l'eau s'efface : la carene reste cachee
@@ -321,7 +337,7 @@ export function creerEau(longueur, versSoleil, couleurEau) {
       uniforms.oeil.value.set(o.x / o.w, o.y / o.w, o.z / o.w);
 
       objet.visible = true;
-      return { anime, opaque: sousBateau > 0.5 && opacite > 0.9,
+      return { opacite, opaque: sousBateau > 0.5 && opacite > 0.9,
         hauteur: sousBateau * leve + (montee !== null ? montee * echelle
           : -sousBateau * ampleur * (qt / kt + qr / kr)) };
     },
