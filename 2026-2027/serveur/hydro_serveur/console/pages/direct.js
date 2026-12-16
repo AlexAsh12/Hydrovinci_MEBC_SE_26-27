@@ -71,8 +71,11 @@ function dessiner() {
       const g = derniers.get("gps"), imu = derniers.get("imu");
       const pos = g && g.fix ? { lat: g.lat, lon: g.lon } : null;
       const imuFrais = imu && typeof imu.ts === "number" && t - imu.ts < 3000;
-      const cap = imuFrais ? imu.cap / 100 : g && g.fix && g.cap >= 0 ? g.cap : null;
-      vue.carte.bateau(pos, cap);
+      vue.carte.bateau(pos, {
+        cap: imuFrais ? imu.cap / 100 : g && g.fix && g.cap >= 0 ? g.cap : null,
+        roulis: imuFrais ? imu.roulis / 100 : null,
+        tangage: imuFrais ? imu.tangage / 100 : null,
+      });
     }
     if (sale.trace) vue.carte.trace(trace.map((p) => [p[0], p[1]]));
     if (sale.courbes) vue.courbes.dessiner(t);

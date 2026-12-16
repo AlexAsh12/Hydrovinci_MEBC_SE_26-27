@@ -1,9 +1,12 @@
 /*
  * Carte 2D (MapLibre GL) : seul module qui dessine la carte. La vue 3D (plan 3) le
  * remplacera en gardant la meme interface :
- *   creerCarte(conteneur) -> { bateau(position, cap), trace(points), traceComplete(points),
- *                              cadrer(points), centrer() }
- *   position : { lat, lon } ou null (pas de position) ; cap en degres ou null ;
+ *   creerCarte(conteneur) -> { bateau(position, attitude), trace(points),
+ *                              traceComplete(points), cadrer(points), centrer() }
+ *   position : { lat, lon } ou null (pas de position) ;
+ *   attitude : { cap, roulis, tangage } en degres, comme les instruments les affichent
+ *   (cap 0-360 vers l'est ; roulis > 0 : gite tribord ; tangage > 0 : avant haut), chacun
+ *   null s'il est inconnu. La 2D n'utilise que le cap ; roulis et tangage servent a la 3D.
  *   points : [[lon, lat], ...] dans l'ordre du temps ; un null coupe la ligne (trou de
  *   positions : rien n'est dessine entre les deux bouts).
  *   trace : ligne pleine (direct : sortie en cours ; rejeu : parcours deja fait).
@@ -110,7 +113,7 @@ export function creerCarte(conteneur) {
   let prete = false;
   let suivre = true;          // la carte suit le bateau tant qu'on ne la deplace pas
   let cadree = false;         // premier cadrage sur le bateau fait
-  let position = null, cap = null, points = [], complete = [];
+  let position = null, cap = null, points = [], complete = [];   // cap seul : vue de dessus
   let traceAJour = true, completeAJour = true;
   let aCadrer = null;         // points a montrer des que la carte est prete
 
@@ -205,9 +208,9 @@ export function creerCarte(conteneur) {
   }
 
   return {
-    bateau(nouvelle, nouveauCap) {
+    bateau(nouvelle, attitude) {
       position = nouvelle;
-      cap = nouveauCap;
+      cap = attitude ? attitude.cap ?? null : null;   // roulis et tangage : ignores en 2D
       appliquer();
     },
     trace(nouveaux) {

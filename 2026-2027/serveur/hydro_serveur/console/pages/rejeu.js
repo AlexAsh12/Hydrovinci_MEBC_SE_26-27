@@ -204,7 +204,7 @@ async function choisirPeriode(debut, fin, titre) {
   majBoutons();
   vue.carte.trace([]);
   vue.carte.traceComplete([]);
-  vue.carte.bateau(null, null);
+  vue.carte.bateau(null, { cap: null, roulis: null, tangage: null });
   vue.courbes.periode(debut, fin);
   planifier();
   chargerTrace(gen);
@@ -421,9 +421,10 @@ function ecartFenetre() {
   return fenetre ? Math.max(ECART_MS, 3 * fenetre.pas) : ECART_MS;
 }
 
-/* Position et cap du bateau : mesures fines, sinon la trace entiere. Dans un trou de
- * positions (fix perdu, ou plus de mesure depuis plus que l'ecart permis), position null :
- * la carte montre le bateau perdu a sa derniere position, comme le direct. */
+/* Position et attitude du bateau (degres, cf. carte.js) : mesures fines, sinon la trace
+ * entiere. Dans un trou de positions (fix perdu, ou plus de mesure depuis plus que l'ecart
+ * permis), position null : la carte montre le bateau perdu a sa derniere position, comme
+ * le direct. Roulis et tangage : ceux de l'IMU s'ils sont frais, sinon null. */
 function bateauA(t, etat) {
   const g = etat.get("gps"), imu = etat.get("imu");
   let position = null, cap = null;
@@ -441,8 +442,13 @@ function bateauA(t, etat) {
       cap = interpolerCap(ts, capsTrace, t, ecartTrace);
     }
   }
-  if (imu && typeof imu.cap === "number" && t - imu.ts < IMU_FRAIS_MS) cap = imu.cap / 100;
-  return { position, cap };
+  let roulis = null, tangage = null;
+  if (imu && t - imu.ts < IMU_FRAIS_MS) {
+    if (typeof imu.cap === "number") cap = imu.cap / 100;
+    if (typeof imu.roulis === "number") roulis = imu.roulis / 100;
+    if (typeof imu.tangage === "number") tangage = imu.tangage / 100;
+  }
+  return { position, attitude: { cap, roulis, tangage } };
 }
 
 /* --- dessin : une fois par image en lecture, a chaque changement sinon ------------------ */
@@ -461,8 +467,8 @@ function dessiner() {
     demanderPhoto(t, mur);
     const etat = etatA(t);
     vue.instruments.maj(etat, t);
-    const { position, cap } = bateauA(t, etat);
-    vue.carte.bateau(position, cap);
+    const { position, attitude } = bateauA(t, etat);
+    vue.carte.bateau(position, attitude);
     if (traceP && (!horloge.enLecture || mur - dernierParcours >= PERIODE_PARCOURS_MS)) {
       dernierParcours = mur;
       const i = indice(traceP.ts, t);
