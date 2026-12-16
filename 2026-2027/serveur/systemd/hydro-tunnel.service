@@ -1,0 +1,23 @@
+[Unit]
+Description=Serveur sol : tunnel Cloudflare vers le site public
+# Installe et active par ouverture.sh seulement
+After=network-online.target hydro-site.service
+Wants=network-online.target hydro-site.service
+
+[Service]
+User=hydro-tunnel
+Group=hydro-tunnel
+ExecStart=/usr/bin/cloudflared --no-autoupdate --config /etc/hydro-tunnel/config.yml tunnel run
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+InaccessiblePaths=-/var/lib/hydro-serveur -/run/hydro-serveur
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target

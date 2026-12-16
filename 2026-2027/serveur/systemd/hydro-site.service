@@ -1,0 +1,43 @@
+[Unit]
+Description=Serveur sol : site public
+# Wants et non Requires : sans collecteur, le site reste ouvert et dit "pas de sortie en cours"
+After=network-online.target hydro-collecteur.service
+Wants=network-online.target hydro-collecteur.service
+
+[Service]
+User=hydro-site
+Group=hydro-site
+# public : lecture de public.db et du canal public, rien d'autre
+SupplementaryGroups=hydro-public
+Environment=PYTHONPATH=/opt/hydro-serveur
+WorkingDirectory=/opt/hydro-serveur
+ExecStart=/opt/hydro-serveur/venv/bin/python -m hydro_serveur.site --config /etc/hydro-serveur/serveur.conf
+UMask=0077
+Restart=always
+RestartSec=5
+# Un afflux de visiteurs ne doit gener ni le collecteur ni la console
+Nice=10
+CPUWeight=20
+MemoryMax=500M
+TasksMax=128
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallFilter=@system-service
+SystemCallArchitectures=native
+# Aucun droit d'ecriture, et les donnees de l'equipe n'existent pas pour lui
+InaccessiblePaths=-/var/lib/hydro-serveur/complet -/var/lib/hydro-serveur/console
+InaccessiblePaths=-/var/lib/hydro-serveur/boite-noire -/var/lib/hydro-serveur/sauvegarde
+InaccessiblePaths=-/var/lib/hydro-serveur/import
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET
+
+[Install]
+WantedBy=multi-user.target

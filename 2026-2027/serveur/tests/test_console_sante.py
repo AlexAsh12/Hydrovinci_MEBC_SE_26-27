@@ -67,7 +67,7 @@ def test_sans_systemctl(tmp_path, monkeypatch):
         raise FileNotFoundError("systemctl")
     monkeypatch.setattr(sante.asyncio, "create_subprocess_exec", absent)
     m = lancer(sante.mesurer(cfg, cfgc))
-    assert m["services"] == {"hydro-collecteur": None, "hydro-console": None}
+    assert m["services"] == dict.fromkeys(sante.SERVICES)
 
 
 def test_services_etat_et_delai(tmp_path, monkeypatch):
@@ -86,14 +86,16 @@ def test_services_etat_et_delai(tmp_path, monkeypatch):
         async def wait(self):
             self.attendu = True
 
-    procs = {"hydro-collecteur": Faux(b"inactive\n"), "hydro-console": Faux(b"", bloque=True)}
+    procs = {"hydro-collecteur": Faux(b"inactive\n"), "hydro-console": Faux(b"", bloque=True),
+             "hydro-site": Faux(b"active\n")}
 
     async def faux(*args, **kw):
         assert args[:2] == ("systemctl", "is-active")
         return procs[args[2]]
     monkeypatch.setattr(sante.asyncio, "create_subprocess_exec", faux)
     monkeypatch.setattr(sante, "DELAI_SERVICE_S", 0.05)
-    assert lancer(sante.etats_services()) == {"hydro-collecteur": "inactive", "hydro-console": None}
+    assert lancer(sante.etats_services()) == {
+        "hydro-collecteur": "inactive", "hydro-console": None, "hydro-site": "active"}
     assert procs["hydro-console"].tue and procs["hydro-console"].attendu
 
 

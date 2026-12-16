@@ -11,6 +11,8 @@
 #     dossiers de donnees, services systemd, sauvegarde quotidienne des bases
 #   - console d'equipe : service systemd (127.0.0.1:8081), section [console] de serveur.conf,
 #     publication HTTPS sur le reseau Tailscale par "tailscale serve" (jamais Funnel)
+#   - site public : service systemd (127.0.0.1:8082), publie sur le reseau Tailscale seulement
+#     (port 8443). L'ouverture sur Internet se fait a part, a la main : ouverture.sh
 #
 # Usage, depuis le depot :
 #   cd ~/Hydrovinci_MEBC_SE_26-27/2026-2027/serveur
@@ -155,6 +157,13 @@ fi
 if ! id -u hydro-console >/dev/null 2>&1; then
     useradd --system --no-create-home --shell /usr/sbin/nologin --user-group hydro-console
 fi
+# hydro-site : site public ; hydro-tunnel : tunnel Cloudflare (ouverture.sh), sans effet avant
+for utilisateur in hydro-site hydro-tunnel; do
+    if ! id -u "$utilisateur" >/dev/null 2>&1; then
+        useradd --system --no-create-home --shell /usr/sbin/nologin --user-group "$utilisateur"
+    fi
+done
+usermod -aG hydro-public hydro-site
 usermod -aG hydro-complet,hydro-commandes,hydro-import hydro-console
 usermod -aG hydro-complet,hydro-commandes,hydro-import "$UTILISATEUR"
 
@@ -205,6 +214,15 @@ table inet hydrovinci {
         meta skuid "hydro-console" oif lo accept
         meta skuid "hydro-console" ip daddr __BATEAU_TS__ tcp dport 80 accept
         meta skuid "hydro-console" drop
+        # site public : repond a ses visiteurs, n'ouvre jamais de connexion, meme vers la Pi
+        meta skuid "hydro-site" ct state established,related accept
+        meta skuid "hydro-site" drop
+        # tunnel : Cloudflare (7844), les DNS et le site ; ni la console ni le reseau local
+        meta skuid "hydro-tunnel" oif lo tcp dport 8082 accept
+        meta skuid "hydro-tunnel" meta l4proto { tcp, udp } th dport 53 accept
+        meta skuid "hydro-tunnel" ip daddr != @reseaux_locaux_v4 ip daddr != 127.0.0.0/8 meta l4proto { tcp, udp } th dport 7844 accept
+        meta skuid "hydro-tunnel" ip6 daddr != @reseaux_locaux_v6 ip6 daddr != ::1 meta l4proto { tcp, udp } th dport 7844 accept
+        meta skuid "hydro-tunnel" drop
     }
 }
 EOF
@@ -281,11 +299,13 @@ chmod 2750 "$D/console"
 install -d -m 0755 -o root -g root "$D/carte"
 
 install -m 0644 -o root -g root "$ICI"/systemd/hydro-collecteur.service \
-    "$ICI"/systemd/hydro-console.service "$ICI"/systemd/hydro-sauvegarde.service "$ICI"/systemd/hydro-sauvegarde.timer \
+    "$ICI"/systemd/hydro-console.service "$ICI"/systemd/hydro-site.service "$ICI"/systemd/hydro-sauvegarde.service "$ICI"/systemd/hydro-sauvegarde.timer \
     /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable --now hydro-collecteur hydro-sauvegarde.timer
 systemctl restart hydro-collecteur
+systemctl enable hydro-site
+systemctl restart hydro-site
 
 echo "== Connexion au reseau Tailscale de l'equipe"
 # --accept-dns=false : NetworkManager garde la main sur les DNS
@@ -430,6 +450,22 @@ if [ -n "$NOM_TS" ]; then
     fi
 fi
 
+# Site public : meme publication, sur un autre port. "serve" refermerait un Funnel ouvert
+# expres par ouverture.sh : dans ce cas on n'y touche pas
+SITE_ETAT="pas encore publie : relancer sudo ./installer.sh une fois Tailscale connecte"
+if [ -n "$NOM_TS" ]; then
+    if tailscale serve status --json 2>/dev/null | python3 -c '
+import json, sys
+ouverts = (json.load(sys.stdin) or {}).get("AllowFunnel") or {}
+sys.exit(not any(v and h.endswith(":8443") for h, v in ouverts.items()))' 2>/dev/null; then
+        SITE_ETAT="https://$NOM_TS:8443, OUVERT a tout Internet (sudo ./ouverture.sh fin-essai pour fermer)"
+    elif SERVE_SORTIE=$(timeout 30 tailscale serve --bg --https=8443 http://127.0.0.1:8082 </dev/null 2>&1); then
+        SITE_ETAT="https://$NOM_TS:8443 depuis un appareil du reseau Tailscale"
+    else
+        echo "$SERVE_SORTIE" >&2
+    fi
+fi
+
 [ -f /var/run/reboot-required ] && REDEMARRAGE=1
 
 echo
@@ -439,6 +475,9 @@ echo "  SSH Tailscale    : ssh $UTILISATEUR@$(tailscale ip -4 2>/dev/null || ech
 echo "  Collecteur       : systemctl status hydro-collecteur"
 echo "  Commande         : PYTHONPATH=/opt/hydro-serveur /opt/hydro-serveur/venv/bin/python -m hydro_serveur.commande --config /etc/hydro-serveur/serveur.conf '{\"cmd\":\"etat\"}'"
 echo "  Console          : systemctl status hydro-console"
+echo "  Site public      : systemctl status hydro-site"
+echo "                     $SITE_ETAT"
+echo "                     (ouvrir sur Internet : ouverture.sh)"
 echo "  $UTILISATEUR doit se reconnecter pour prendre ses nouveaux groupes (hydro-complet, hydro-commandes, hydro-import)"
 echo
 if [ "$CONSOLE_CONF_KO" -eq 1 ]; then
@@ -464,10 +503,12 @@ echo
 echo "Premiere passkey : creer l'invitation du premier membre (code a usage unique) :"
 echo "  sudo -u hydro-console env PYTHONPATH=/opt/hydro-serveur /opt/hydro-serveur/venv/bin/python -m hydro_serveur.console.invitation --config $CONF --nom <prenom>"
 echo
-echo "Cartes : le serveur ne les telecharge pas. Sans elles la console a un fond uni. Copier"
-echo "  monde.pmtiles et zones.pmtiles dans $D/carte (root:root) depuis le PC :"
-echo "    scp monde.pmtiles zones.pmtiles $UTILISATEUR@$NOM:/tmp/ && sudo install -m 0644 -o root -g root /tmp/monde.pmtiles /tmp/zones.pmtiles $D/carte/"
-echo "  ou les fabriquer avec carte/preparer_carte.sh"
+for nom in monde zones relief; do
+    if [ ! -f "$D/carte/$nom.pmtiles" ]; then
+        echo "A FAIRE : $D/carte/$nom.pmtiles absent (fond uni sans monde et zones, 3D plate sans"
+        echo "  relief). Le fabriquer ou le copier : INSTALLATION.md"
+    fi
+done
 if [ "$REDEMARRAGE" -eq 1 ]; then
     echo "Redemarrage necessaire pour finir : sudo reboot"
 fi

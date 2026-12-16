@@ -11,7 +11,7 @@ from starlette.routing import Route
 from ..config import Config, ConfigConsole
 from . import base_console
 
-SERVICES = ("hydro-collecteur", "hydro-console")
+SERVICES = ("hydro-collecteur", "hydro-console", "hydro-site")
 CHEMIN_TEMPERATURE = Path("/sys/class/thermal/thermal_zone0/temp")
 DELAI_SERVICE_S = 2.0
 MO = 1024 * 1024
