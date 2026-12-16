@@ -28,6 +28,7 @@ NON_NUMERIQUES = base.LISTES | base.TEXTES
 IDS_BMS = (1, 2, 3, 4)  # batteries connues : "bms1." a "bms4."
 ANGLES = {"imu.cap": 36000, "gps.cap": 360}   # caps : moyenne circulaire ; valeur d'un tour
 INSTANT_MS = 10_000     # /api/instant : rien de plus vieux
+MESURES_BMS = ("ok", "id")   # seules colonnes d'une ligne de BMS a ok = 0 qui valent quelque chose
 
 
 def _groupes() -> dict[str, tuple[str, int | None, tuple[str, ...]]]:
@@ -99,28 +100,32 @@ def series(conn, debut_ms: int, fin_ms: int, champs: list[str], points: int) -> 
     invalide) comptent : "moy" est leur moyenne circulaire (atan2 des moyennes des sinus et
     cosinus : une tranche qui passe par le nord ne donne pas 180), "min" et "max" leurs
     extremes ; une tranche sans aucune valeur valide garde les valeurs enregistrees (-1).
-    "bmsN.x" ne lit que les lignes du BMS d'id N."""
+    "bmsN.x" ne lit que les lignes du BMS d'id N ; comme dans le direct, ses mesures d'une
+    ligne a ok != 1 (BMS hors ligne) sont ignorees ("bmsN.ok" garde toutes les lignes)."""
     debut_ms, fin_ms, points = _borner(debut_ms, fin_ms, points)
     resultat = {}
     for prefixe, cols in _separer(champs).items():
         table, ident, _ = GROUPES[prefixe]
         condition, params = "ts BETWEEN ? AND ?", [debut_ms, fin_ms]
+        # valeur lue de chaque colonne : NULL pour une mesure d'un BMS hors ligne
+        val = {c: c for c in cols}
         if ident is not None:
             condition += " AND id = ?"
             params.append(ident)
+            val = {c: c if c in MESURES_BMS else f"CASE WHEN ok = 1 THEN {c} END" for c in cols}
         comptes = conn.execute(
-            f"SELECT {', '.join(f'COALESCE(SUM({c} IS NOT NULL), 0)' for c in cols)} "
+            f"SELECT {', '.join(f'COALESCE(SUM({val[c]} IS NOT NULL), 0)' for c in cols)} "
             f"FROM {table} WHERE {condition}", params).fetchone()
         brut = max(comptes) <= points
         angles = {c: ANGLES[f"{prefixe}.{c}"] for c in cols if f"{prefixe}.{c}" in ANGLES}
         rang = {c: k for k, c in enumerate(angles)}
         if brut:
             lignes = conn.execute(
-                f"SELECT ts, {', '.join(cols)} FROM {table} WHERE {condition} "
+                f"SELECT ts, {', '.join(val[c] for c in cols)} FROM {table} WHERE {condition} "
                 f"ORDER BY ts", params)
         else:
             pas = -(-(fin_ms - debut_ms + 1) // points)
-            agregats = ", ".join(f"MIN({c}), AVG({c}), MAX({c})" for c in cols)
+            agregats = ", ".join(f"MIN({val[c]}), AVG({val[c]}), MAX({val[c]})" for c in cols)
             facteurs = []                          # 2 pi / tour, en parametres
             if angles:
                 _trigo(conn)
@@ -192,7 +197,8 @@ def _evenement(ligne, sorte: str, cols: tuple[str, ...]) -> dict:
 def instant(conn, t_ms: int) -> dict:
     """Etat du bateau a t : pour chaque sorte, la derniere ligne de [t - 10 s, t] (bornes
     comprises), au format et dans les unites des evenements du bateau. Cles : la sorte, et
-    "bms1", "bms2"... pour une ligne par batterie (ids de IDS_BMS)."""
+    "bms1", "bms2"... pour une ligne par batterie (ids de IDS_BMS). Une ligne de BMS a
+    ok != 1 ne garde que id et ok : la page la montre "hors ligne", comme le direct."""
     sortie = {}
     for sorte, cols in base.COLONNES.items():
         idents = IDS_BMS if sorte == "bms" else (None,)
@@ -204,8 +210,12 @@ def instant(conn, t_ms: int) -> dict:
             ligne = conn.execute(
                 f"SELECT ts, {', '.join(cols)} FROM {sorte} WHERE {condition} "
                 f"ORDER BY ts DESC, rowid DESC LIMIT 1", params).fetchone()
-            if ligne is not None:
-                sortie[sorte if ident is None else f"bms{ident}"] = _evenement(ligne, sorte, cols)
+            if ligne is None:
+                continue
+            gardees = cols
+            if ident is not None and ligne["ok"] != 1:
+                gardees = tuple(c for c in cols if c in MESURES_BMS)
+            sortie[sorte if ident is None else f"bms{ident}"] = _evenement(ligne, sorte, gardees)
     return sortie
 
 

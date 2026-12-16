@@ -343,3 +343,29 @@ def test_series_cap_invalide(tmp_path, _base):
     assert r["min"][0] == r["moy"][0] == r["max"][0] == -1       # tout invalide : -1
     assert r["moy"][1] == pytest.approx(90)                       # moitie invalide : 90
     assert r["min"][1] == r["max"][1] == 90
+
+
+def test_bms_hors_ligne_ignore(tmp_path, _base):
+    """Comme le direct (courbes et instruments) : les mesures d'un BMS a ok = 0 ne comptent
+    pas ; la serie "ok" elle-meme garde toutes les lignes."""
+    ev = []
+    for i in range(1000):
+        ok = i % 2
+        ev.append({"ts": T0 + i * 100, "t": "bms", "id": 1, "ok": ok, "soc": 900 if ok else 0,
+                   "tension": 4800 if ok else 0, "courant": 150 if ok else 0,
+                   "cellules": [3300] if ok else [], "temps": [250] if ok else []})
+    conn = _base(tmp_path, ev)
+    fin = T0 + 100_000
+    brut = historique.series(conn, T0, fin, ["bms1.soc", "bms1.tension", "bms1.ok"], 5000)
+    assert len(brut["bms1.soc"]["ts"]) == 500 and set(brut["bms1.soc"]["moy"]) == {900}
+    assert set(brut["bms1.tension"]["moy"]) == {4800}
+    assert len(brut["bms1.ok"]["ts"]) == 1000
+    groupe = historique.series(conn, T0, fin, ["bms1.soc", "bms1.courant", "bms1.ok"], 10)
+    assert set(groupe["bms1.soc"]["min"]) == set(groupe["bms1.soc"]["moy"]) == {900}
+    assert set(groupe["bms1.courant"]["moy"]) == {150}
+    assert all(0.45 < m < 0.55 for m in groupe["bms1.ok"]["moy"])   # ok = 0 compte
+
+    # a l'instant : la derniere ligne (ok = 0) dit "hors ligne", sans ses mesures
+    assert historique.instant(conn, T0 + 999 * 100 + 50)["bms1"]["ok"] == 1
+    hors_ligne = historique.instant(conn, T0 + 998 * 100 + 50)["bms1"]
+    assert hors_ligne == {"t": "bms", "ts": T0 + 998 * 100, "id": 1, "ok": 0}
