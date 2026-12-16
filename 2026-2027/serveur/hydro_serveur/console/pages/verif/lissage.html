@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Vérification de lissage.js</title>
+<style>
+  body { font: 15px/1.4 system-ui, sans-serif; margin: 2em; }
+  #resultat { font-size: 2em; font-weight: 700; }
+  .ok { color: #1f8a4c; }
+  .ko { color: #c92a2a; }
+  li { font-family: ui-monospace, monospace; }
+</style>
+</head>
+<body>
+<h1>Vérification de lissage.js</h1>
+<p id="resultat">…</p>
+<ul id="ecarts"></ul>
+<p id="compte"></p>
+<script type="module">
+  import { Lissage } from "../lissage.js";
+
+  const ecarts = [];
+  let n = 0;
+  function egal(nom, obtenu, attendu, tolerance = 1e-9) {
+    n++;
+    const ok = typeof attendu !== "number" ? obtenu === attendu
+      : typeof obtenu === "number" && Math.abs(obtenu - attendu) <= tolerance;
+    if (!ok) ecarts.push(`${nom} : obtenu ${JSON.stringify(obtenu)}, attendu ${JSON.stringify(attendu)}`);
+  }
+
+  const l = new Lissage(1000);
+  egal("vide : pas de position", l.etat(5000).position, null);
+  egal("vide : rien a animer", l.anime(5000), false);
+
+  l.position(10000, 43, 7, 350);
+  l.position(11000, 44, 8, 10);
+  egal("lat a mi-chemin, avec le retard", l.etat(11500).position.lat, 43.5);
+  egal("lon a mi-chemin", l.etat(11500).position.lon, 7.5);
+  egal("cap GPS par le plus court chemin", l.etat(11500).attitude.cap, 0);
+  egal("rien n'est devine : arret a la derniere mesure", l.etat(13000).position.lat, 44);
+  egal("anime tant qu'il reste a montrer", l.anime(11900), true);
+  egal("immobile ensuite", l.anime(13000), false);
+
+  l.position(11000, 0, 0, 0);
+  egal("photo deja vue : ignoree", l.etat(13000).position.lat, 44);
+  l.position(10500, 0, 0, 0);
+  egal("mesure plus ancienne : ignoree", l.etat(11500).position.lat, 43.5);
+
+  l.attitude(10000, 100, -4, 2);
+  l.attitude(11000, 120, 4, null);
+  egal("cap de l'IMU avant celui du GPS", l.etat(11500).attitude.cap, 110);
+  egal("roulis interpole", l.etat(11500).attitude.roulis, 0);
+  egal("tangage inconnu : derniere valeur connue", l.etat(11500).attitude.tangage, 2);
+  egal("attitude trop vieille : inconnue", l.etat(20000).attitude.roulis, null);
+  egal("cap : retour a celui du GPS", l.etat(20000).attitude.cap, 10);
+
+  l.position(60000, 45, 9, 0);
+  egal("trou de mesures : pas de glissade", l.etat(40000).position.lat, 44);
+
+  for (let i = 0; i < 5000; i++) l.position(70000 + i * 1000, 43, 7, 0);
+  egal("memoire bornee", l.gps.ts.length < 30, true);
+
+  l.vider();
+  egal("vider : plus rien", l.etat(80000).position, null);
+
+  const r = document.getElementById("resultat");
+  r.textContent = ecarts.length ? `${ecarts.length} écart(s)` : "Tout est juste";
+  r.className = ecarts.length ? "ko" : "ok";
+  for (const e of ecarts) {
+    const li = document.createElement("li");
+    li.textContent = e;
+    document.getElementById("ecarts").append(li);
+  }
+  document.getElementById("compte").textContent = `${n} vérifications`;
+</script>
+</body>
+</html>

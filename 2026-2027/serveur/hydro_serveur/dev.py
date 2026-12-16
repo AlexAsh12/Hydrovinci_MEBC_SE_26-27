@@ -33,7 +33,7 @@ journal = logging.getLogger(__name__)
 
 HOTE = "127.0.0.1"
 LOCAL = f"tcp:{HOTE}:0"
-FICHIERS_CARTE = ("monde.pmtiles", "zones.pmtiles")
+FICHIERS_CARTE = ("monde.pmtiles", "zones.pmtiles", "relief.pmtiles")
 MESSAGES_PRETS = ("Rentre au ponton", "Ralentis", "Tout va bien ?")
 DELAI_DEMARRAGE_S = 10.0
 DELAI_ARRET_S = 10.0

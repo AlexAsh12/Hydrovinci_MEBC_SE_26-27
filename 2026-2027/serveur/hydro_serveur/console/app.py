@@ -12,26 +12,17 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Mount, Route
-from starlette.staticfiles import StaticFiles
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from ..collecteur import maintenant_ms
 from ..config import Config, ConfigConsole
+from ..pages import Pages, entetes_page, route_carte
 from . import actions, base_console, historique, imports, sante
 from .acces import Acces, exiger_session, limiter_corps, verifier_origine
 from .direct import Direct, route_direct
 
 PAGES = Path(__file__).parent / "pages"
-# Types fixes : ceux du systeme varient (registre Windows) et .mjs/.pbf y manquent souvent
-TYPES = {
-    ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
-    ".mjs": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
-    ".json": "application/json", ".png": "image/png", ".svg": "image/svg+xml",
-    ".pbf": "application/x-protobuf", ".txt": "text/plain; charset=utf-8",
-    ".md": "text/plain; charset=utf-8",
-}
-SANS_CACHE = {".html", ".js", ".mjs", ".css"}   # une mise a jour se voit tout de suite
 
 journal = logging.getLogger(__name__)
 # Jamais dans un cadre d'un autre site (clics detournes). Une CSP complete (default-src)
@@ -56,41 +47,12 @@ def interdire_cadre(app: ASGIApp) -> ASGIApp:
     return garde
 
 
-def _entetes_page(chemin: Path, response: Response) -> Response:
-    suffixe = chemin.suffix.lower()
-    if response.status_code != 304:        # une reponse 304 n'a pas de corps, donc pas de type
-        response.headers["content-type"] = TYPES.get(suffixe, "application/octet-stream")
-    if suffixe in SANS_CACHE:
-        response.headers["cache-control"] = "no-cache"
-    return response
-
-
-class Pages(StaticFiles):
-    """Fichiers fixes de pages/ (code, pas donnees : sans session, R13)."""
-
-    def file_response(self, full_path, stat_result, scope: Scope, status_code: int = 200):
-        return _entetes_page(Path(full_path),
-                             super().file_response(full_path, stat_result, scope, status_code))
-
-
 async def ping(request: Request) -> JSONResponse:
     return JSONResponse({"ok": True})
 
 
 async def index(request: Request) -> Response:
-    return _entetes_page(PAGES / "index.html", FileResponse(PAGES / "index.html"))
-
-
-async def carte(request: Request) -> FileResponse | Response:
-    """Sert un fichier de `<donnees>/carte/` (PMTiles) ; FileResponse gere les requetes Range."""
-    nom = request.path_params["fichier"]
-    # Nom simple seulement : ni separateur, ni point initial
-    if not nom or nom.startswith(".") or "/" in nom or "\\" in nom or "\x00" in nom:
-        return Response(status_code=404)
-    chemin = request.app.state.cfg.dossier_donnees / "carte" / nom
-    if not chemin.is_file():
-        return Response(status_code=404)
-    return FileResponse(chemin, media_type="application/octet-stream")
+    return entetes_page(PAGES / "index.html", FileResponse(PAGES / "index.html"))
 
 
 def _fin_du_direct(app: Starlette, tache: asyncio.Task) -> None:
@@ -139,14 +101,14 @@ def creer_app(cfg: Config, cfgc: ConfigConsole, *,
         Route("/api/ping", ping),
         Route("/api/direct", route_direct),
         Route("/", index),
-        Route("/carte/{fichier}", carte),
+        Route("/carte/{fichier}", route_carte),
         *actions.routes,
         *historique.routes,
         *imports.routes,
         *sante.routes,
         *acces.routes,
         # en dernier : ne masque aucune route ; /api/ reste a la garde de session
-        Mount("/", Pages(directory=PAGES)),
+        Mount("/", Pages(PAGES)),
     ]
     # Les gardes s'appliquent a toutes les routes, y compris celles ajoutees ensuite
     app = Starlette(

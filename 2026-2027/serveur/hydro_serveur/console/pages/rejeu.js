@@ -569,7 +569,7 @@ async function exporter() {
 
 function creerVue() {
   vue = {
-    carte: creerCarte($("carte-historique")),
+    carte: creerCarte($("carte-historique"), { cle: "mode-carte", surMode: () => planifier() }),
     instruments: creerInstruments($("instruments-historique")),
     courbes: creerCourbesHistorique($("courbes-historique"), { surSaut: sauter }),
   };

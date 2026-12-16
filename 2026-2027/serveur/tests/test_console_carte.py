@@ -64,3 +64,20 @@ def test_carte_chemin(tmp_path):
                     "/carte/..%2Fconsole.db", "/carte/..%5Cconsole.db",
                     "/carte/.cache", "/carte/sous", "/carte/%2e%2e"):
             assert c.get(url).status_code == 404, url
+
+
+def test_pages_communes(tmp_path):
+    """Les modules de commun/ se servent a la meme adresse que les pages de la console, avec
+    les bons types, et rien d'autre du paquet ne sort."""
+    with TestClient(_app(tmp_path), base_url="http://localhost") as c:
+        for url, sorte in (("/carte.js", "text/javascript"), ("/horloge.js", "text/javascript"),
+                           ("/direct.js", "text/javascript"),
+                           ("/lib/maplibre-gl.mjs", "text/javascript"),
+                           ("/lib/three/three.module.js", "text/javascript"),
+                           ("/modeles/bateau.glb", "model/gltf-binary"),
+                           ("/lib/fonts/Noto%20Sans%20Regular/0-255.pbf", "application/x-protobuf")):
+            r = c.get(url)
+            assert r.status_code == 200, url
+            assert r.headers["content-type"].startswith(sorte), url
+        for url in ("/app.py", "/../pages.py", "/%2e%2e/pages.py", "/commun/carte.js"):
+            assert c.get(url).status_code == 404, url

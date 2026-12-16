@@ -1,0 +1,450 @@
+/*
+ * Carte (MapLibre GL) en 2D ou en 3D : seul module qui dessine la carte, pour la console et
+ * le site public.
+ *   creerCarte(conteneur, { defaut, cle, surMode }) ->
+ *     { bateau(position, attitude), trace(points), traceComplete(points), cadrer(points),
+ *       centrer(), mode() }
+ *   defaut : "2d" ou "3d" au premier passage ; cle : nom sous lequel le navigateur retient le
+ *   choix ; surMode(mode) : appelee a chaque changement.
+ *   position : { lat, lon } ou null (pas de position) ;
+ *   attitude : { cap, roulis, tangage } en degres, comme les instruments les affichent
+ *   (cap 0-360 vers l'est ; roulis > 0 : gite tribord ; tangage > 0 : avant haut), chacun
+ *   null s'il est inconnu. La 2D n'utilise que le cap.
+ *   points : [[lon, lat], ...] dans l'ordre du temps ; un null coupe la ligne (trou de
+ *   positions : rien n'est dessine entre les deux bouts).
+ *   trace : ligne pleine (direct : sortie en cours ; rejeu : parcours deja fait).
+ *   traceComplete : ligne pale sous la trace (rejeu : toute la periode) ; [] l'efface.
+ *   cadrer : montre tous les points et cesse de suivre le bateau (Centrer le refait suivre).
+ * 2D : vue de dessus, legere ; rien de la 3D n'est charge (ni three.js, ni modele, ni relief).
+ * 3D : vue inclinee, relief, batiments en volume, bateau 3D (bateau3d.js). La camera reste
+ * derriere le bateau ; la tourner a la main la libere, "Centrer" la remet derriere. Si la 3D
+ * ne demarre pas, retour en 2D avec un message.
+ * Fichiers, servis par le programme lui-meme : <donnees>/carte/monde.pmtiles (petits zooms),
+ * zones.pmtiles (zones de course et d'essai, par-dessus) et relief.pmtiles (3D). Sans eux :
+ * un fond uni ou plat, le bateau et sa trace. Aucune requete vers l'exterieur.
+ */
+import * as maplibregl from "./lib/maplibre-gl.mjs";
+import { ecartCap } from "./horloge.js";
+
+const FICHIERS = ["monde", "zones"];          // dans cet ordre : zones par-dessus monde
+const VUE_INITIALE = { center: [7.4246, 43.7384], zoom: 11 };   // Monaco
+const ZOOM_BATEAU = 15;
+const ZOOM_BATEAU_3D = 20.4;
+const INCLINAISON_3D = 76;
+const HAUTEUR_LIBRE_3D = 0.3;        // part du haut de la vue laissee au paysage
+const FOND_UNI = "#dfe8ef";
+const CIEL = { "sky-color": "#6fb2ee", "horizon-color": "#e3f0fa", "fog-color": "#dbe9f5",
+  "sky-horizon-blend": 0.6, "horizon-fog-blend": 0.6, "fog-ground-blend": 0.85 };
+// En 3D, la carte sert de decor : mer et terre plus soutenues que sur le fond clair
+const COULEURS_3D = { water: "#3c8dc0", earth: "#dde2d0" };
+const CONSTANTE_CAMERA_MS = 900;     // la camera tourne avec le bateau, en douceur
+const DUREE_MESSAGE_MS = 8000;
+const ATTRIBUTION = '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>';
+const ATTRIBUTION_RELIEF = 'Relief : <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md" target="_blank" rel="noopener">Terrain Tiles, SRTM, EU-DEM (Copernicus)</a>';
+
+const SVG_BATEAU = '<svg viewBox="0 0 30 30" aria-hidden="true">' +
+  '<path d="M15 2 L23 26 L15 21 L7 26 Z" fill="#d6336c" stroke="#fff" stroke-width="2" stroke-linejoin="round"/></svg>';
+
+const scripts = new Map();      // deux cartes dans la console : chaque script une seule fois
+function chargerScript(src) {
+  if (!scripts.has(src)) {
+    scripts.set(src, new Promise((ok, ko) => {
+      const s = document.createElement("script");
+      s.src = new URL(src, import.meta.url);
+      s.onload = ok;
+      s.onerror = () => { scripts.delete(src); ko(new Error("script introuvable : " + src)); };
+      document.head.append(s);
+    }));
+  }
+  return scripts.get(src);
+}
+
+/* Protocole pmtiles:// de MapLibre, pose une fois pour toutes les cartes */
+let protocole = null;
+async function poserProtocole() {
+  await chargerScript("lib/pmtiles.js");
+  if (!protocole) {
+    protocole = new window.pmtiles.Protocol();
+    maplibregl.addProtocol("pmtiles", protocole.tile);
+  }
+}
+
+function lireChoix(cle, defaut) {
+  try {
+    const v = cle && localStorage.getItem(cle);
+    if (v === "2d" || v === "3d") return v;
+  } catch { /* stockage refuse par le navigateur */ }
+  return defaut;
+}
+function garderChoix(cle, mode) {
+  try { if (cle) localStorage.setItem(cle, mode); } catch { /* idem */ }
+}
+
+/* GET d'un octet : HEAD n'est pas un GET, la garde d'origine de la console le refuse */
+async function existe(url) {
+  try {
+    const r = await fetch(url, { headers: { Range: "bytes=0-0" }, cache: "no-store" });
+    if (r.body) await r.body.cancel();
+    return r.ok;
+  } catch {
+    return false;
+  }
+}
+
+/* Style : un fond, puis les couches Protomaps de chaque fichier present (memes couches,
+ * prefixees par la source ; le fond de chaque fichier est remplace par le notre) */
+async function creerStyle() {
+  const origine = location.origin;   // MapLibre veut des adresses completes
+  const style = {
+    version: 8,
+    glyphs: origine + "/lib/fonts/{fontstack}/{range}.pbf",
+    sprite: origine + "/lib/sprites/light",
+    sources: {},
+    layers: [{ id: "fond", type: "background", paint: { "background-color": FOND_UNI } }],
+  };
+  const presents = [];
+  for (const nom of FICHIERS) {
+    if (await existe(`/carte/${nom}.pmtiles`)) presents.push(nom);
+  }
+  if (!presents.length) return style;
+  await Promise.all([poserProtocole(), chargerScript("lib/basemaps.js")]);
+  const saveur = window.basemaps.namedFlavor("light");
+  style.layers[0].paint["background-color"] = saveur.background;
+  for (const nom of presents) {
+    style.sources[nom] = { type: "vector", url: `pmtiles://${origine}/carte/${nom}.pmtiles`,
+      attribution: ATTRIBUTION };
+    for (const couche of window.basemaps.layers(nom, saveur, { lang: "fr" })) {
+      if (couche.type !== "background") style.layers.push({ ...couche, id: nom + "-" + couche.id });
+    }
+  }
+  return style;
+}
+
+function geojson(points) {
+  const morceaux = [[]];
+  for (const p of points) {
+    if (p) morceaux[morceaux.length - 1].push(p);
+    else if (morceaux[morceaux.length - 1].length) morceaux.push([]);
+  }
+  const lignes = morceaux.filter((m) => m.length >= 2);
+  if (!lignes.length) return { type: "FeatureCollection", features: [] };
+  return { type: "Feature", properties: {},
+    geometry: { type: "MultiLineString", coordinates: lignes } };
+}
+
+/* Boutons de la carte : "Centrer" (remet la carte sur le bateau et la fait suivre) et le
+ * passage 2D / 3D */
+class Commandes {
+  constructor(surCentrer, surMode) {
+    const bouton = (texte, titre, surClic) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "bouton-centrer";
+      b.textContent = texte;
+      b.title = titre;
+      b.addEventListener("click", surClic);
+      return b;
+    };
+    this.centrer = bouton("Centrer", "Centrer la carte sur le bateau et le suivre", surCentrer);
+    this.mode = bouton("3D", "", surMode);
+  }
+  onAdd() {
+    this.div = document.createElement("div");
+    this.div.className = "maplibregl-ctrl maplibregl-ctrl-group";
+    this.div.append(this.centrer, this.mode);
+    return this.div;
+  }
+  onRemove() { this.div.remove(); }
+  montrer(mode, enCours) {
+    this.mode.textContent = enCours ? "3D…" : mode === "3d" ? "2D" : "3D";
+    this.mode.disabled = enCours;
+    this.mode.title = mode === "3d" ? "Vue de dessus, plus légère pour l'appareil" : "Vue en 3D";
+  }
+}
+
+export function creerCarte(conteneur, { defaut = "2d", cle = null, surMode = null } = {}) {
+  let carte = null;
+  let prete = false;
+  let suivre = true;          // la carte suit le bateau tant qu'on ne la deplace pas
+  let cadree = false;         // premier cadrage sur le bateau fait
+  let position = null, points = [], complete = [];
+  let attitude = { cap: null, roulis: null, tangage: null };
+  let traceAJour = true, completeAJour = true;
+  let aCadrer = null;         // points a montrer des que la carte est prete
+  let mode = "2d";
+  let bateau3d = null;        // cree au premier passage en 3D
+  let couches3d = [];         // couches du style montrees en 3D seulement
+  let aplats = [];            // [couche, couleur en 2D, couleur en 3D]
+  let etiquettes2d = [];      // noms de rues, commerces... : illisibles en vue inclinee
+  let relief = false;         // relief.pmtiles present
+  let derriere = true;        // 3D : camera derriere le bateau
+  let geste = false;          // l'utilisateur zoome ou tourne : ne pas lui reprendre la camera
+  let dernierCadre = 0;
+
+  const element = document.createElement("div");
+  element.className = "bateau-marque";
+  element.innerHTML = SVG_BATEAU;
+  const marqueur = new maplibregl.Marker({ element, rotationAlignment: "map", pitchAlignment: "map" });
+  let marqueurPose = false;
+  let perdu = false;
+
+  const commandes = new Commandes(() => centrer(), () => {
+    const voulu = mode === "3d" ? "2d" : "3d";
+    garderChoix(cle, voulu);
+    changerMode(voulu);
+  });
+
+  function messageCarte(texte, duree = 0) {
+    const m = document.createElement("div");
+    m.className = duree ? "carte-message passager" : "carte-message";
+    m.setAttribute("role", "status");
+    m.textContent = texte;
+    conteneur.append(m);
+    if (duree) setTimeout(() => m.remove(), duree);
+  }
+
+  /* Camera : centre sur le bateau ; en 3D, tourne doucement pour rester derriere lui */
+  function suivreBateau() {
+    const vue = { center: [position.lon, position.lat] };
+    const mur = performance.now();
+    const dt = Math.min(mur - dernierCadre, 1000);
+    dernierCadre = mur;
+    if (!cadree) {
+      vue.zoom = Math.max(carte.getZoom(), mode === "3d" ? ZOOM_BATEAU_3D : ZOOM_BATEAU);
+      if (mode === "3d" && attitude.cap !== null) vue.bearing = attitude.cap;
+      cadree = true;
+    } else if (!suivre || geste) {
+      return;
+    } else if (mode === "3d" && derriere && attitude.cap !== null) {
+      const ecart = ecartCap(carte.getBearing(), attitude.cap);
+      vue.bearing = carte.getBearing() + ecart * (1 - Math.exp(-dt / CONSTANTE_CAMERA_MS));
+    }
+    carte.jumpTo(vue);
+  }
+
+  function appliquer() {
+    if (!prete) return;
+    const en3d = mode === "3d";
+    if (position) {
+      if (!en3d) marqueur.setLngLat([position.lon, position.lat]).setRotation(attitude.cap ?? 0);
+      if (!en3d && !marqueurPose) { marqueur.addTo(carte); marqueurPose = true; }
+      suivreBateau();
+    }
+    if (perdu !== !position) {
+      perdu = !position;
+      element.classList.toggle("perdu", perdu);
+      bateau3d?.perdu(perdu);
+    }
+    if (en3d) {
+      if (position) bateau3d.placer(position, attitude);
+      carte.triggerRepaint();
+    }
+    if (!traceAJour) {
+      carte.getSource("trace").setData(geojson(points));
+      traceAJour = true;
+    }
+    if (!completeAJour) {
+      carte.getSource("trace-complete").setData(geojson(complete));
+      completeAJour = true;
+    }
+    if (aCadrer) {
+      const b = new maplibregl.LngLatBounds();
+      for (const p of aCadrer) if (p) b.extend(p);
+      aCadrer = null;
+      carte.fitBounds(b, { padding: 40, maxZoom: 17, duration: 0 });
+    }
+  }
+
+  (async () => {
+    let style;
+    try {
+      style = await creerStyle();
+    } catch (e) {
+      console.warn("carte : fond indisponible", e);
+      style = { version: 8, sources: {}, layers: [{ id: "fond", type: "background", paint: { "background-color": FOND_UNI } }] };
+    }
+    try {
+      carte = new maplibregl.Map({
+        container: conteneur, style, ...VUE_INITIALE,
+        attributionControl: { compact: true },
+        dragRotate: false, touchPitch: false, maxPitch: 0,
+      });
+    } catch (e) {
+      console.warn("carte : MapLibre indisponible", e);
+      messageCarte("Carte indisponible sur cet appareil (WebGL).");
+      return;
+    }
+    carte.touchZoomRotate.disableRotation();
+    carte.keyboard.disableRotation();
+    carte.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
+    carte.addControl(commandes, "top-left");
+    carte.on("dragstart", () => { suivre = false; });
+    // originalEvent : geste de l'utilisateur, pas un mouvement fait par ce module
+    for (const g of ["zoom", "rotate", "pitch"]) {
+      carte.on(g + "start", (e) => {
+        if (!e.originalEvent) return;
+        geste = true;
+        if (g === "rotate") derriere = false;
+      });
+      carte.on(g + "end", () => { geste = false; });
+    }
+    new ResizeObserver(() => {
+      carte.resize();
+      if (mode === "3d") carte.setPadding(margesVue());
+    }).observe(conteneur);
+    carte.on("load", () => {
+      carte.addSource("trace-complete", { type: "geojson", data: geojson([]) });
+      carte.addLayer({ id: "trace-complete", type: "line", source: "trace-complete",
+        layout: { "line-join": "round", "line-cap": "round" },
+        paint: { "line-color": "#d6336c", "line-width": 3, "line-opacity": 0.3 } });
+      carte.addSource("trace", { type: "geojson", data: geojson([]) });
+      carte.addLayer({ id: "trace", type: "line", source: "trace",
+        layout: { "line-join": "round", "line-cap": "round" },
+        paint: { "line-color": "#d6336c", "line-width": 3, "line-opacity": 0.85 } });
+      prete = true;
+      traceAJour = false;
+      completeAJour = false;
+      appliquer();
+      if (lireChoix(cle, defaut) === "3d") changerMode("3d");
+    });
+  })();
+
+  /* --- 3D --------------------------------------------------------------------------------- */
+
+  /* Relief, ombrage et batiments en volume : ajoutes au premier passage en 3D, puis montres
+   * ou caches */
+  async function preparer3d() {
+    const { creerBateau3d } = await import("./bateau3d.js");
+    const nouveau = await creerBateau3d();
+    const ids = [];
+    const couches = carte.getStyle().layers;
+    relief = await existe("/carte/relief.pmtiles");
+    if (relief) {
+      await poserProtocole();
+      const source = { type: "raster-dem", url: `pmtiles://${location.origin}/carte/relief.pmtiles`,
+        encoding: "terrarium", tileSize: 256, attribution: ATTRIBUTION_RELIEF };
+      carte.addSource("relief", source);
+      carte.addSource("relief-ombre", source);         // conseil de MapLibre : une source par usage
+      const eau = couches.find((c) => c["source-layer"] === "water");
+      carte.addLayer({ id: "relief-ombre", type: "hillshade", source: "relief-ombre",
+        layout: { visibility: "none" },
+        paint: { "hillshade-exaggeration": 0.45, "hillshade-shadow-color": "#4b5b52" } },
+      eau ? eau.id : "trace-complete");
+      ids.push("relief-ombre");
+    }
+    if (carte.getSource("zones")) {
+      const etiquettes = couches.find((c) => c.type === "symbol");
+      carte.addLayer({ id: "batiments-3d", type: "fill-extrusion", source: "zones",
+        "source-layer": "buildings", minzoom: 13, layout: { visibility: "none" },
+        filter: ["in", ["get", "kind"], ["literal", ["building", "building_part"]]],
+        paint: { "fill-extrusion-color": "#fffaf0", "fill-extrusion-opacity": 0.95,
+          "fill-extrusion-height": ["coalesce", ["get", "height"], 9],
+          "fill-extrusion-base": ["coalesce", ["get", "min_height"], 0] } },
+      etiquettes ? etiquettes.id : undefined);
+      ids.push("batiments-3d");
+    }
+    aplats = couches.filter((c) => c.type === "fill" && COULEURS_3D[c["source-layer"]])
+      .map((c) => [c.id, c.paint["fill-color"], COULEURS_3D[c["source-layer"]]]);
+    etiquettes2d = couches.filter((c) => c.type === "symbol" && !/places/.test(c.id)).map((c) => c.id);
+    carte.addLayer(nouveau.couche);
+    nouveau.perdu(perdu);
+    couches3d = ids;
+    bateau3d = nouveau;
+  }
+
+  /* En 3D, le bateau se place sous le milieu de la vue : le paysage garde le haut */
+  function margesVue() {
+    return { top: mode === "3d" ? conteneur.clientHeight * HAUTEUR_LIBRE_3D : 0,
+      bottom: 0, left: 0, right: 0 };
+  }
+
+  function regler(mode3d) {
+    for (const id of couches3d) carte.setLayoutProperty(id, "visibility", mode3d ? "visible" : "none");
+    for (const [id, en2d, en3d] of aplats) carte.setPaintProperty(id, "fill-color", mode3d ? en3d : en2d);
+    bateau3d?.montrer(mode3d);
+    carte.setTerrain(mode3d && relief ? { source: "relief", exaggeration: 1 } : null);
+    carte.setSky(mode3d ? CIEL : undefined);
+    for (const id of etiquettes2d) carte.setLayoutProperty(id, "visibility", mode3d ? "none" : "visible");
+    for (const g of [carte.dragRotate, carte.touchPitch]) if (mode3d) g.enable(); else g.disable();
+    for (const g of [carte.touchZoomRotate, carte.keyboard]) {
+      if (mode3d) g.enableRotation(); else g.disableRotation();
+    }
+    if (mode3d) {
+      carte.setMaxPitch(80);
+      if (marqueurPose) { marqueur.remove(); marqueurPose = false; }
+      derriere = true;
+      const suivi = suivre && position;
+      carte.setLight({ anchor: "map", position: [1.2, 200, 35], intensity: 0.3 });
+      carte.jumpTo({ pitch: INCLINAISON_3D,
+        padding: margesVue(), ...(suivi ? { zoom: ZOOM_BATEAU_3D,
+          center: [position.lon, position.lat], bearing: attitude.cap ?? 0 } : {}) });
+    } else {
+      carte.jumpTo({ pitch: 0, bearing: 0, padding: margesVue(),
+        ...(suivre && position ? { zoom: Math.min(carte.getZoom(), ZOOM_BATEAU) } : {}) });
+      carte.setMaxPitch(0);
+    }
+  }
+
+  let changement = false;
+  async function changerMode(voulu) {
+    if (!prete || changement || voulu === mode) return;
+    changement = true;
+    commandes.montrer(voulu, true);
+    try {
+      if (voulu === "3d" && !bateau3d) await preparer3d();
+      mode = voulu;
+      regler(voulu === "3d");
+    } catch (e) {
+      console.warn("carte : 3D indisponible", e);
+      mode = "2d";
+      try { regler(false); } catch { /* deja en 2D */ }
+      messageCarte("Vue 3D indisponible sur cet appareil : carte en 2D.", DUREE_MESSAGE_MS);
+    } finally {
+      changement = false;
+      commandes.montrer(mode, false);
+    }
+    surMode?.(mode);
+    appliquer();
+  }
+
+  function centrer() {
+    suivre = true;
+    derriere = true;
+    if (!prete || !position) return;
+    if (mode === "3d") {
+      carte.jumpTo({ center: [position.lon, position.lat], pitch: INCLINAISON_3D,
+        zoom: Math.max(carte.getZoom(), ZOOM_BATEAU_3D - 2), bearing: attitude.cap ?? carte.getBearing() });
+      appliquer();
+    } else {
+      carte.easeTo({ center: [position.lon, position.lat], duration: 400 });
+    }
+  }
+
+  return {
+    bateau(nouvelle, angles) {
+      position = nouvelle;
+      attitude = { cap: angles?.cap ?? null, roulis: angles?.roulis ?? null, tangage: angles?.tangage ?? null };
+      appliquer();
+    },
+    trace(nouveaux) {
+      points = nouveaux;
+      traceAJour = false;
+      appliquer();
+    },
+    traceComplete(nouveaux) {
+      complete = nouveaux;
+      completeAJour = false;
+      appliquer();
+    },
+    cadrer(montres) {
+      if (!montres.some((p) => p)) return;
+      aCadrer = montres;
+      cadree = true;
+      suivre = false;
+      appliquer();
+    },
+    centrer,
+    mode: () => mode,
+    moteur: () => carte,        // pages de verification seulement
+  };
+}

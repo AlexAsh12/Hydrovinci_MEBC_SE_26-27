@@ -8,6 +8,7 @@ import { api, ErreurApi, heureServeur, lireFlux } from "./api.js";
 import { creerCarte } from "./carte.js";
 import { creerCourbes } from "./courbes.js";
 import { creerInstruments } from "./instruments.js";
+import { Lissage } from "./lissage.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -47,6 +48,7 @@ let dernierBateauMs = null;      // heure (serveur) du dernier evenement du bate
 let decalageHorloge = 0;         // ajoute a heureServeur() pour ne jamais etre avant un evenement
 let etat = { direct_public: null, suivi_permanent: null };
 let trace = [];
+const lissage = new Lissage();       // 3D : mouvement continu entre deux mesures
 let tracePrechargee = false;
 let finAlerte = 0;
 
@@ -65,17 +67,25 @@ function planifier(...quoi) {
 function dessiner() {
   image = 0;
   const t = maintenant();
+  let suite = false;
   try {
     if (sale.instruments) vue.instruments.maj(derniers, t);
     if (sale.carte) {
-      const g = derniers.get("gps"), imu = derniers.get("imu");
-      const pos = g && g.fix ? { lat: g.lat, lon: g.lon } : null;
-      const imuFrais = imu && typeof imu.ts === "number" && t - imu.ts < 3000;
-      vue.carte.bateau(pos, {
-        cap: imuFrais ? imu.cap / 100 : g && g.fix && g.cap >= 0 ? g.cap : null,
-        roulis: imuFrais ? imu.roulis / 100 : null,
-        tangage: imuFrais ? imu.tangage / 100 : null,
-      });
+      const g = derniers.get("gps");
+      if (vue.carte.mode() === "3d") {
+        // mouvement continu : redessine a chaque image tant que le bateau bouge
+        const { position, attitude } = lissage.etat(t);
+        vue.carte.bateau(g && g.fix ? position : null, attitude);
+        suite = lissage.anime(t);
+      } else {
+        const imu = derniers.get("imu");
+        const imuFrais = imu && typeof imu.ts === "number" && t - imu.ts < 3000;
+        vue.carte.bateau(g && g.fix ? { lat: g.lat, lon: g.lon } : null, {
+          cap: imuFrais ? imu.cap / 100 : g && g.fix && g.cap >= 0 ? g.cap : null,
+          roulis: imuFrais ? imu.roulis / 100 : null,
+          tangage: imuFrais ? imu.tangage / 100 : null,
+        });
+      }
     }
     if (sale.trace) vue.carte.trace(trace.map((p) => [p[0], p[1]]));
     if (sale.courbes) vue.courbes.dessiner(t);
@@ -84,6 +94,7 @@ function dessiner() {
     console.error("direct : dessin", e);
   }
   for (const q in sale) sale[q] = false;
+  if (suite) planifier("carte");
 }
 
 /* --- bandeau de liaison ------------------------------------------------------------- */
@@ -231,11 +242,13 @@ function surEvenement(ev) {
     case "gps":
       if (ev.fix) {
         ajouterPoint(ev);
+        if (typeof ev.ts === "number") lissage.position(ev.ts, ev.lat, ev.lon, ev.cap >= 0 ? ev.cap : null);
         if (!tracePrechargee && typeof ev.ts === "number") prechargerTrace(ev.ts, generation);
       }
       planifier("carte", "instruments", "bandeau");
       break;
     case "imu":
+      if (typeof ev.ts === "number") lissage.attitude(ev.ts, ev.cap / 100, ev.roulis / 100, ev.tangage / 100);
       planifier("carte", "instruments", "bandeau");
       break;
     default:
@@ -399,7 +412,7 @@ async function choisirReseau(priorite) {
 
 function creerVue() {
   vue = {
-    carte: creerCarte($("carte")),
+    carte: creerCarte($("carte"), { cle: "mode-carte", surMode: () => planifier("carte") }),
     instruments: creerInstruments($("instruments")),
     courbes: creerCourbes($("courbes")),
   };
