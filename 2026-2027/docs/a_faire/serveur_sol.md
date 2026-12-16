@@ -7,7 +7,11 @@ Statut :
 - **Plan 1 (socle de données) : fait et installé sur la Pi le 2026-12-15**
   (`serveur_sol_plan_1_donnees.md`) : collecteur, bases, import de la
   boîte noire, sorties, filtre public, sauvegarde.
-- Plan 2 (console d'équipe) : `serveur_sol_plan_2_console.md`.
+- **Plan 2 (console d'équipe) : fait et installé sur la Pi**
+  (`serveur_sol_plan_2_console.md`).
+- **Plan 3 (3D et site public) : développé et testé sur le PC le 2026-12-16,
+  pas encore installé sur la Pi** (`serveur_sol_plan_3_3d_public.md`). Le
+  modèle 3D est provisoire ; le tunnel Cloudflare est préparé, pas activé.
 - Branche : `saison-2026-2027-serveur`.
 
 ## Étapes
@@ -15,8 +19,8 @@ Statut :
 | Plan | Contenu | État |
 |---|---|---|
 | 1 | Collecteur, `complet.db` et `public.db`, import de la boîte noire, sorties, filtre public, bateau simulé, installation, sauvegarde | fait |
-| 2 | Console d'équipe en 2D : accès Tailscale + passkey, direct (carte, instruments, courbes), historique et rejeu des sorties, messages au pilote, priorité Wi-Fi / 4G, Direct public, Suivi permanent, sorties, imports, santé du serveur, journal | à faire |
-| 3 | Vue 3D (commune à la console et au site public), site public en direct, accès de test puis ouverture par Cloudflare Tunnel | à faire |
+| 2 | Console d'équipe en 2D : accès Tailscale + passkey, direct (carte, instruments, courbes), historique et rejeu des sorties, messages au pilote, priorité Wi-Fi / 4G, Direct public, Suivi permanent, sorties, imports, santé du serveur, journal | fait |
+| 3 | Vue 3D (commune à la console et au site public), site public en direct, accès de test puis ouverture par Cloudflare Tunnel | fait sur le PC, à installer |
 | 4 | Grafana | à faire |
 
 ## Méthode de travail

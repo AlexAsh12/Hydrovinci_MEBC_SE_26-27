@@ -46,47 +46,49 @@ l'équipe le décidera ; rien n'est ouvert par ce plan.
 ## Tâches
 
 ### 1. Pages communes et relief
-- [ ] `commun/`, servi par superposition de dossiers.
-- [ ] Empreintes SHA-256 de toutes les bibliothèques vérifiées par un test.
-- [ ] `preparer_relief.py` : tuiles Terrarium, fonds marins ramenés à 0 m,
+- [x] `commun/`, servi par superposition de dossiers.
+- [x] Empreintes SHA-256 de toutes les bibliothèques vérifiées par un test.
+- [x] `preparer_relief.py` : tuiles Terrarium, fonds marins ramenés à 0 m,
   altitude au demi-mètre, une seule archive PMTiles.
 
 ### 2. Modèle du bateau
-- [ ] GLB en mètres, +Y vers le haut, avant vers +Z, origine au centre du
+- [x] GLB en mètres, +Y vers le haut, avant vers +Z, origine au centre du
   bateau sur la ligne de flottaison. Même contrat pour le modèle définitif.
 
 ### 3. Vue 3D
-- [ ] `carte.js` garde son interface ; bouton 2D / 3D, choix retenu.
-- [ ] Vue inclinée, relief, ciel, bâtiments en volume, caméra derrière le bateau.
-- [ ] Bateau posé sur l'eau, orienté par cap, roulis et tangage ; agrandi de
+- [x] `carte.js` garde son interface ; bouton 2D / 3D, choix retenu.
+- [x] Vue inclinée, relief, ciel, bâtiments en volume, caméra derrière le bateau.
+- [x] Bateau posé sur l'eau, orienté par cap, roulis et tangage ; agrandi de
   loin pour rester visible.
-- [ ] Mouvement continu en direct entre deux mesures GPS (`lissage.js`).
-- [ ] Échec de la 3D : retour en 2D avec un message.
+- [x] Mouvement continu en direct entre deux mesures GPS (`lissage.js`).
+- [x] Échec de la 3D : retour en 2D avec un message.
 
 ### 4. Site public, serveur
-- [ ] `/api/direct` (SSE), `/api/trace`, `/api/sorties`, `/api/sorties/{id}`,
+- [x] `/api/direct` (SSE), `/api/trace`, `/api/sorties`, `/api/sorties/{id}`,
   `/api/sorties/{id}/tranches/{n}`.
-- [ ] Limites par visiteur et au total ; battement toutes les 15 s.
-- [ ] CSP stricte, compression, cache des fichiers fixes.
+- [x] Limites par visiteur et au total ; battement toutes les 15 s.
+- [x] CSP stricte, compression, cache des fichiers fixes.
 
 ### 5. Site public, pages
-- [ ] Direct : bandeau d'état, vitesse, cap, roulis, tangage, panneau
+- [x] Direct : bandeau d'état, vitesse, cap, roulis, tangage, panneau
   batteries fermé par défaut.
-- [ ] Rejeu : liste des sorties, barre de temps.
-- [ ] Textes regroupés dans un module, pour l'anglais plus tard.
-- [ ] Lisible sur téléphone.
+- [x] Rejeu : liste des sorties, barre de temps.
+- [x] Textes regroupés dans un module, pour l'anglais plus tard.
+- [x] Lisible sur téléphone.
 
 ### 6. Installation et ouverture
-- [ ] `hydro-site` : utilisateur, service, pare-feu, section `[site]`,
+- [x] `hydro-site` : utilisateur, service, pare-feu, section `[site]`,
   publication Tailscale sur le port 8443 (équipe seulement).
-- [ ] `ouverture.sh` : état, Funnel (essai), tunnel Cloudflare. Lancé à la
+- [x] `ouverture.sh` : état, Funnel (essai), tunnel Cloudflare. Lancé à la
   main, jamais par `installer.sh`.
-- [ ] État de `hydro-site` dans la page Santé.
+- [x] État de `hydro-site` dans la page Santé.
 
 ### 7. Vérification
-- [ ] Suite complète sous `-W error`, PC puis Pi.
-- [ ] Essai au navigateur : 2D, 3D, direct, rejeu, téléphone, coupures.
-- [ ] Relecture de toute la branche.
+- [x] Suite complète sous `-W error` sur le PC.
+- [ ] Installation sur la Pi (`sudo ./installer.sh`), copie de `relief.pmtiles`,
+  suite de tests et essai de la 3D depuis un téléphone.
+- [x] Essai au navigateur : 2D, 3D, direct, rejeu, téléphone, coupures.
+- [x] Relecture de toute la branche.
 
 ## Points à surveiller
 
