@@ -1,8 +1,9 @@
 /*
- * Instruments du direct : vitesse, cap, roulis, tangage, energie, temperatures, position.
+ * Instruments du direct : vitesse, cap, roulis, tangage, hauteur, energie, temperatures, position.
  * Unites des evenements du bateau (comme pi0/web/tableau.js) : imu en 0,01 deg ; vitesse
  * et gps.vit en m/s ; power en mV, mA, mW ; bms tension en 0,01 V, courant en 0,01 A, soc
  * en 0,1 %, temps en 0,1 degC ; temp sondes en 0,01 degC.
+ * hauteur en m, calculee par lissage.js.
  * Le texte n'est touche que s'il change.
  */
 export const NOEUDS = 1.943844;   // m/s -> noeuds
@@ -56,6 +57,7 @@ export function creerInstruments(conteneur) {
   const cap = tuile(conteneur, "Cap");
   const roulis = tuile(conteneur, "Roulis");
   const tangage = tuile(conteneur, "Tangage");
+  const hauteur = tuile(conteneur, "Montée et descente", true);
   const energie = tuile(conteneur, "Énergie", true);
   const barres = element(energie.tuile, "div");
   const listeEnergie = liste(energie.tuile);
@@ -132,6 +134,12 @@ export function creerInstruments(conteneur) {
       texte(cap.detail, "route GPS");
       perime(cap, gps);
     }
+
+    // hauteur autour de la moyenne : seulement les mouvements de quelques secondes
+    const h = ev("hauteur");
+    texte(hauteur.valeur, h && h.m !== null ? signe(Math.round(h.m * 100) || 0, 0) + " cm" : "—");
+    texte(hauteur.detail, h ? "autour de la moyenne, d'après l'accélération" : "centrale inertielle muette");
+    perime(hauteur, h);
 
     // energie : mesure de puissance et BMS
     const lignes = [];

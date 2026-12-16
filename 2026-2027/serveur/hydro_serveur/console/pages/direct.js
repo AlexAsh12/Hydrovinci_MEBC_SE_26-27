@@ -9,6 +9,7 @@ import { creerCarte } from "./carte.js";
 import { creerCourbes } from "./courbes.js";
 import { creerInstruments } from "./instruments.js";
 import { Lissage } from "./lissage.js";
+import { creerSimulation } from "./simulation.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -72,22 +73,30 @@ function dessiner() {
     if (sale.instruments) vue.instruments.maj(derniers, t);
     if (sale.carte) {
       const g = derniers.get("gps");
+      const placer = (position, attitude) => {
+        if (vue.simulation.active) {
+          const v = derniers.get("vitesse");
+          position = vue.simulation.position(v && t - v.ts < 3000 ? v.ms : null, attitude.cap);
+          if (sale.trace || vue.simulation.allonge()) vue.carte.trace(vue.simulation.trace);
+        } else if (!g || !g.fix) position = null;
+        vue.carte.bateau(position, attitude);
+      };
       if (vue.carte.mode() === "3d") {
         // mouvement continu : redessine a chaque image tant que le bateau bouge
         const { position, attitude } = lissage.etat(t);
-        vue.carte.bateau(g && g.fix ? position : null, attitude);
+        placer(position, attitude);
         suite = lissage.anime(t);
       } else {
         const imu = derniers.get("imu");
         const imuFrais = imu && typeof imu.ts === "number" && t - imu.ts < 3000;
-        vue.carte.bateau(g && g.fix ? { lat: g.lat, lon: g.lon } : null, {
+        placer(g && { lat: g.lat, lon: g.lon }, {
           cap: imuFrais ? imu.cap / 100 : g && g.fix && g.cap >= 0 ? g.cap : null,
           roulis: imuFrais ? imu.roulis / 100 : null,
           tangage: imuFrais ? imu.tangage / 100 : null,
         });
       }
     }
-    if (sale.trace) vue.carte.trace(trace.map((p) => [p[0], p[1]]));
+    if (sale.trace && !vue.simulation.active) vue.carte.trace(trace.map((p) => [p[0], p[1]]));
     if (sale.courbes) vue.courbes.dessiner(t);
     if (sale.bandeau) majBandeau(t);
   } catch (e) {
@@ -249,6 +258,12 @@ function surEvenement(ev) {
       break;
     case "imu":
       if (typeof ev.ts === "number") lissage.attitude(ev.ts, ev.cap / 100, ev.roulis / 100, ev.tangage / 100);
+      planifier("carte", "instruments", "bandeau");
+      break;
+    case "mouv":
+      if (typeof ev.ts === "number" && typeof ev.acc_vertical === "number") {
+        derniers.set("hauteur", { t: "hauteur", ts: ev.ts, m: lissage.mouvement(ev.ts, ev.acc_vertical / 100) });
+      }
       planifier("carte", "instruments", "bandeau");
       break;
     default:
@@ -417,10 +432,15 @@ async function choisirReseau(priorite) {
 
 function creerVue() {
   vue = {
-    carte: creerCarte($("carte"), { cle: "mode-carte", surMode: () => planifier("carte") }),
+    carte: creerCarte($("carte"), { cle: "mode-carte", surMode: () => planifier("carte"),
+      surPointer: (p) => vue.simulation.pointer(p) }),
     instruments: creerInstruments($("instruments")),
     courbes: creerCourbes($("courbes")),
   };
+  vue.simulation = creerSimulation($("simulation"), $("bandeau-simulation"), () => {
+    vue.carte.retirer();             // la carte se recadre sur le nouvel endroit
+    planifier("carte", "trace");
+  });
   $("bascule-direct").addEventListener("click", basculerDirect);
   $("bascule-suivi").addEventListener("click", basculerSuivi);
   $("texte-message").addEventListener("input", majCompteur);

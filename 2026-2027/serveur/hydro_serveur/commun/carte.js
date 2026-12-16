@@ -9,7 +9,8 @@
  *   position : { lat, lon } ou null (pas de position) ;
  *   attitude : { cap, roulis, tangage } en degres, comme les instruments les affichent
  *   (cap 0-360 vers l'est ; roulis > 0 : gite tribord ; tangage > 0 : avant haut), chacun
- *   null s'il est inconnu. La 2D n'utilise que le cap.
+ *   null s'il est inconnu. La 2D n'utilise que le cap. La 3D accepte aussi hauteur : montee
+ *   (> 0) ou descente du bateau sur l'eau, en metres ; sinon elle suit la vague dessinee.
  *   points : [[lon, lat], ...] dans l'ordre du temps ; un null coupe la ligne (trou de
  *   positions : rien n'est dessine entre les deux bouts).
  *   trace : ligne pleine (direct : sortie en cours ; rejeu : parcours deja fait).
@@ -599,7 +600,8 @@ export function creerCarte(conteneur, { defaut = "2d", cle = null, surMode = nul
     bateau(nouvelle, angles) {
       position = nouvelle;
       connue = nouvelle ?? connue;
-      attitude = { cap: angles?.cap ?? null, roulis: angles?.roulis ?? null, tangage: angles?.tangage ?? null };
+      attitude = { cap: angles?.cap ?? null, roulis: angles?.roulis ?? null, tangage: angles?.tangage ?? null,
+        hauteur: angles?.hauteur ?? null };
       appliquer();
     },
     trace(nouveaux) {

@@ -120,13 +120,13 @@ export async function creerBateau3d({ couleurEau, surLenteur = null }) {
       },
     },
     /* Angles en degres (cf. carte.js) ; inconnus : bateau a plat, cap garde */
-    placer(nouvelle, { cap, roulis, tangage }) {
+    placer(nouvelle, { cap, roulis, tangage, hauteur = null }) {
       position = nouvelle;
       if (typeof cap === "number") bateau.rotation.y = Math.PI - cap * RAD;
       bateau.rotation.order = "YXZ";                       // cap, puis tangage, puis roulis
       bateau.rotation.x = -(tangage ?? 0) * RAD;           // tangage > 0 : avant haut
       bateau.rotation.z = (roulis ?? 0) * RAD;             // roulis > 0 : tribord descend
-      eau.mesurer(position, cap, roulis, tangage);
+      eau.mesurer(position, cap, roulis, tangage, hauteur);
     },
     /* insister : ne plus les couper si l'appareil est lent */
     vagues(oui, insister = false) {

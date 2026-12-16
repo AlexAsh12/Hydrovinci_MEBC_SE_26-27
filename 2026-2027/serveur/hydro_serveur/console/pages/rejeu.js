@@ -21,6 +21,7 @@
 import { api, ErreurApi, heureServeur, obtenir } from "./api.js";
 import { creerCarte } from "./carte.js";
 import { creerCourbesHistorique } from "./courbes.js";
+import { hauteurs } from "./lissage.js";
 import { Horloge, VITESSES, indice, interpoler, interpolerCap } from "./horloge.js";
 import { creerInstruments, NOEUDS } from "./instruments.js";
 
@@ -32,12 +33,13 @@ const FENETRE_MIN_MS = 60000;
 const FENETRE_PAR_VITESSE_MS = 40000;   // une fenetre dure ~40 s de lecture
 const ECART_MS = 5000;                  // trou de mesures : pas d'interpolation au-dela
 const IMU_FRAIS_MS = 3000;              // comme le direct : cap de l'IMU s'il est frais
+const PAS_HAUTEUR_MS = 250;
 const ATTENTE_ERREUR_MS = 3000;
 const PERIODE_PHOTO_MS = 333;           // en lecture : 3 par seconde au plus
 const PERIODE_SAUT_MS = 100;            // curseur tire : une demande par 100 ms au plus
 const PERIODE_PARCOURS_MS = 200;
 const PERIODE_LIBRE_MS = 3 * 3600000;
-const CHAMPS_FENETRE = ["imu.cap", "imu.roulis", "imu.tangage", "imu.incertitude",
+const CHAMPS_FENETRE = ["imu.cap", "imu.roulis", "imu.tangage", "imu.incertitude", "mouv.acc_vertical",
   "gps.fix", "gps.lat", "gps.lon", "gps.vit", "gps.cap",
   "vitesse.ms", "vitesse.sigma", "power.mv", "power.ma", "power.mw"];
 
@@ -312,8 +314,10 @@ function demanderFenetre(t, mur) {
         // route GPS invalide (-1) : un trou, ni interpolee ni tenue
         s[champ] = { ts: d.ts, v: champ === "gps.cap" ? d.moy.map((c) => (c >= 0 ? c : null)) : d.moy };
       }
-      fenetre = { debut: b.debut, fin: b.fin, longueur: b.longueur,
-        pas: Math.ceil((b.fin - b.debut + 1) / FENETRE_POINTS), s };
+      const pas = Math.ceil((b.fin - b.debut + 1) / FENETRE_POINTS), acc = s["mouv.acc_vertical"];
+      // lecture acceleree : mesures trop espacees pour en tirer une hauteur
+      s.hauteur = pas <= PAS_HAUTEUR_MS ? hauteurs(acc.ts, acc.v.map((a) => a / 100)) : { ts: [], v: [] };
+      fenetre = { debut: b.debut, fin: b.fin, longueur: b.longueur, pas, s };
       planifier();
     })
     .catch((e) => {
@@ -377,6 +381,10 @@ function etatA(t) {
       d.set("imu", { t: "imu", ts: tsImu, roulis: val("imu.roulis"), tangage: val("imu.tangage"),
         cap: interpolerCap(s["imu.cap"].ts, s["imu.cap"].v, t, ecart, 36000),
         incertitude: tenue("imu.incertitude") ?? -1 });
+    }
+    const tsHauteur = tsAvant("hauteur");
+    if (tsHauteur !== null && t - tsHauteur < IMU_FRAIS_MS) {
+      d.set("hauteur", { t: "hauteur", ts: tsHauteur, m: val("hauteur") });
     }
     const tsGps = tsAvant("gps.lat");
     if (tsGps !== null) {
@@ -448,7 +456,7 @@ function bateauA(t, etat) {
     if (typeof imu.roulis === "number") roulis = imu.roulis / 100;
     if (typeof imu.tangage === "number") tangage = imu.tangage / 100;
   }
-  return { position, attitude: { cap, roulis, tangage } };
+  return { position, attitude: { cap, roulis, tangage, hauteur: etat.get("hauteur")?.m ?? null } };
 }
 
 /* --- dessin : une fois par image en lecture, a chaque changement sinon ------------------ */

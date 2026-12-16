@@ -17,7 +17,7 @@
 <ul id="ecarts"></ul>
 <p id="compte"></p>
 <script type="module">
-  import { Lissage } from "../lissage.js";
+  import { Lissage, hauteurs } from "../lissage.js";
 
   const ecarts = [];
   let n = 0;
@@ -26,6 +26,20 @@
     const ok = typeof attendu !== "number" ? obtenu === attendu
       : typeof obtenu === "number" && Math.abs(obtenu - attendu) <= tolerance;
     if (!ok) ecarts.push(`${nom} : obtenu ${JSON.stringify(obtenu)}, attendu ${JSON.stringify(attendu)}`);
+  }
+
+  // hauteur : vague de 20 cm toutes les 2,5 s, capteur decale de 0,15 m/s2, 5 mesures par seconde
+  {
+    const w = 2 * Math.PI / 2.5, ts = Array.from({ length: 300 }, (_, i) => i * 200);
+    const { v } = hauteurs(ts, ts.map((t) => -0.2 * w * w * Math.sin(w * t / 1000) + 0.15));
+    const fin = v.slice(150);
+    egal("hauteur : crete", Math.max(...fin), 0.2, 0.05);
+    egal("hauteur : creux", Math.min(...fin), -0.2, 0.05);
+    const ecart = Math.max(...fin.map((h, i) => Math.abs(h - 0.2 * Math.sin(w * ts[i + 150] / 1000))));
+    egal("hauteur : en phase avec la vague", ecart, 0, 0.1);      // une legere avance reste
+    const plat = hauteurs(ts, ts.map(() => 0.15)).v;
+    egal("hauteur : capteur decale mais immobile", Math.max(...plat.map(Math.abs)), 0, 1e-9);
+    egal("hauteur : repart de zero apres un trou", hauteurs([0, 200, 400, 5000], [0, 3, 3, 1]).v[3], 0);
   }
 
   const l = new Lissage(1000);

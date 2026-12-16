@@ -92,6 +92,15 @@ h2 { font-size: 1rem; margin: 0 0 0.5em; }
 .interrupteurs { display: flex; flex-wrap: wrap; gap: 0.8em 2em; align-items: center; }
 .interrupteur { display: flex; align-items: center; gap: 0.7em; }
 .interrupteur small { display: block; color: var(--doux); }
+.choix-simulation { flex-wrap: wrap; align-items: center; }
+.choix-simulation[hidden] { display: none; }
+.choix-simulation input { width: 13em; }
+.choix-simulation .erreur { color: #c92a2a; }
+.bandeau-simulation {
+  position: absolute; top: 0.7em; left: 50%; transform: translateX(-50%); z-index: 3; margin: 0;
+  max-width: calc(100% - 9em); padding: 0.35em 0.9em; border-radius: 999px; background: #ffd60a; color: #17202a;
+  font-weight: 700; text-align: center; pointer-events: none;
+}
 .bascule {
   position: relative; flex: none;
   width: 3.4em; height: 1.9em; padding: 0;
@@ -118,7 +127,7 @@ h2 { font-size: 1rem; margin: 0 0 0.5em; }
   background: var(--panneau); border: 1px solid var(--bord);
   border-radius: var(--rayon); padding: 0.8em; min-width: 0;
 }
-.panneau-carte { grid-area: carte; padding: 0; overflow: hidden; display: flex; }
+.panneau-carte { grid-area: carte; padding: 0; overflow: hidden; display: flex; position: relative; }
 .instruments { grid-area: instruments; }
 .courbes { grid-area: courbes; }
 .pilote { grid-area: pilote; }

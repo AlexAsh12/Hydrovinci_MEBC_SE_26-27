@@ -248,20 +248,23 @@ export function creerEau(longueur, versSoleil, couleurEau) {
   let mesure = null, mesureA = -Infinity;       // derniere mesure, et quand elle a change
   let origine = null;
   let dernier = 0, temps = 0;
+  let montee = null, montees = 0;               // hauteur mesuree (m), et sa taille recente
   let sousBateau = 0;                           // 0 : a terre, 1 : sur l'eau
 
   return {
     objet,
     vouloir(oui) { voulue = oui; masque.aRefaire = true; },
     tuiles() { masque.aRefaire = true; },
-    mesurer(position, cap, r, t) {
-      const n = [position.lon, position.lat, cap, r, t];
+    mesurer(position, cap, r, t, h) {
+      const n = [position.lon, position.lat, cap, r, t, h];
       if (mesure && n.every((v, i) => v === mesure[i])) return;
       mesure = n;
       const maintenant = performance.now(), dt = (maintenant - mesureA) / 1000;
       mesureA = maintenant;
       tangage.avancer(t, dt);
       roulis.avancer(r === null ? null : -r, dt);        // gite a tribord : l'eau descend a droite
+      montee = h;
+      montees += ((h ?? 0) ** 2 - montees) * (1 - Math.exp(-Math.min(dt, 2) / 4));
       if (typeof cap === "number") {
         uniforms.portee.value.x = Math.sin((cap * Math.PI) / 180);
         uniforms.portee.value.y = Math.cos((cap * Math.PI) / 180);
@@ -270,7 +273,7 @@ export function creerEau(longueur, versSoleil, couleurEau) {
     /* A chaque image : regle l'eau et rend { hauteur } du bateau, { opaque } si elle cache la
      * carene, { anime } s'il faut redessiner. m : position Mercator, u : unites par metre. */
     avancer(carte, m, u, echelle, matriceInverse) {
-      const rien = { hauteur: 0, opaque: false, anime: false };
+      const rien = { hauteur: (montee ?? 0) * echelle, opaque: false, anime: false };
       const vue = 1 - lisse((echelle - ECHELLE.pleine) / (ECHELLE.nulle - ECHELLE.pleine));
       objet.visible = false;
       if (!voulue || vue <= 0) { dernier = 0; return rien; }
@@ -300,9 +303,11 @@ export function creerEau(longueur, versSoleil, couleurEau) {
       const kr = (2 * Math.PI) / (longueur * LONGUEUR_ROULIS * echelle);
       uniforms.portee.value.z = kt;
       uniforms.portee.value.w = kr;
-      uniforms.pentes.value.set(tangage.s, tangage.q, roulis.s, roulis.q).multiplyScalar(ampleur);
+      // l'eau monte avec le bateau : de la hauteur mesuree, sinon de celle de la vague
+      const qt = montee === null ? tangage.q : -montee * echelle * kt, qr = montee === null ? roulis.q : 0;
+      uniforms.pentes.value.set(tangage.s, qt, roulis.s, qr).multiplyScalar(ampleur);
       // l'eau est relevee : sinon ses creux passeraient sous celle de la carte
-      const leve = ampleur * Math.min(1.2 * echelle, 0.7 * creux + 2 * (tangage.agitation / kt + roulis.agitation / kr));
+      const leve = ampleur * Math.min(1.2 * echelle, 0.7 * creux + 2 * (tangage.agitation / kt + roulis.agitation / kr + Math.sqrt(montees) * echelle));
       uniforms.leve.value = leve + 0.05;
       uniforms.echelle.value = echelle;
       uniforms.opacite.value = opacite;
@@ -317,7 +322,8 @@ export function creerEau(longueur, versSoleil, couleurEau) {
 
       objet.visible = true;
       return { anime, opaque: sousBateau > 0.5 && opacite > 0.9,
-        hauteur: sousBateau * (leve - ampleur * (tangage.q / kt + roulis.q / kr)) };
+        hauteur: sousBateau * leve + (montee !== null ? montee * echelle
+          : -sousBateau * ampleur * (qt / kt + qr / kr)) };
     },
   };
 }
