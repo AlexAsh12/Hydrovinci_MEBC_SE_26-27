@@ -18,7 +18,7 @@ from starlette.types import Scope
 from ..collecteur import maintenant_ms
 from ..config import Config, ConfigConsole
 from . import actions, base_console, historique, imports, sante
-from .acces import Acces, exiger_session, verifier_origine
+from .acces import Acces, exiger_session, limiter_corps, verifier_origine
 from .direct import Direct, route_direct
 
 PAGES = Path(__file__).parent / "pages"
@@ -130,6 +130,7 @@ def creer_app(cfg: Config, cfgc: ConfigConsole, *,
         routes=routes,
         middleware=[
             Middleware(TrustedHostMiddleware, allowed_hosts=sorted(cfgc.hotes)),
+            Middleware(limiter_corps),
             Middleware(verifier_origine, origine=cfgc.origine),
             Middleware(exiger_session, maintenant=maintenant),
         ],

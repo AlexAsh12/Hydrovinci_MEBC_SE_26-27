@@ -35,6 +35,7 @@ DUREE_INVITATION_MS = 24 * 3600_000
 DUREE_DEFI_MS = 5 * 60_000
 DEFIS_MAX = 256                     # au-dela, les plus anciens sont oublies
 NOM_MAX = 40
+CORPS_MAX = 64 * 1024               # corps d'une requete (hors envoi de fichier)
 
 # Sans 0/O, 1/I/L : 31 signes, 15 signes = 74 bits ; lu "XXXXX-XXXXX-XXXXX"
 ALPHABET_CODE = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"
@@ -143,6 +144,44 @@ def _jeton(headers: Headers) -> str | None:
 
 def _erreur(motif: str, statut: int) -> JSONResponse:
     return JSONResponse({"erreur": motif}, status_code=statut)
+
+
+def limiter_corps(app: ASGIApp) -> ASGIApp:
+    """Middleware : 413 pour un corps de plus de CORPS_MAX octets, annonce par
+    Content-Length ou envoye par morceaux. Le corps (petit) est lu ici puis rendu a
+    l'application. PUT /api/imports/ a ses propres limites et n'est pas lu ici."""
+    async def garde(scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or (
+                scope["method"] == "PUT" and scope["path"].startswith("/api/imports/")):
+            await app(scope, receive, send)
+            return
+        annonce = Headers(scope=scope).get("content-length", "")
+        if annonce.isascii() and annonce.isdigit() and int(annonce) > CORPS_MAX:
+            await _erreur("corps trop gros", 413)(scope, receive, send)
+            return
+        morceaux, total = [], 0
+        while True:
+            message = await receive()
+            if message["type"] != "http.request":       # client parti
+                return
+            morceau = message.get("body", b"")
+            total += len(morceau)
+            if total > CORPS_MAX:
+                await _erreur("corps trop gros", 413)(scope, receive, send)
+                return
+            morceaux.append(morceau)
+            if not message.get("more_body", False):
+                break
+        corps, rendu = b"".join(morceaux), False
+
+        async def rendre() -> dict:
+            nonlocal rendu
+            if rendu:
+                return await receive()                  # ensuite : la deconnexion
+            rendu = True
+            return {"type": "http.request", "body": corps, "more_body": False}
+        await app(scope, rendre, send)
+    return garde
 
 
 def verifier_origine(app: ASGIApp, origine: str) -> ASGIApp:

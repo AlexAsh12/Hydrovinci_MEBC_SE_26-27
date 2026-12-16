@@ -372,3 +372,44 @@ def test_commandes_longues(tmp_path, monkeypatch):
                 assert r.status_code == 503
                 assert (await c.get("/api/etat")).status_code == 503
     lancer(scenario())
+
+
+def test_corps_limite_a_64_ko(tmp_path):
+    """Corps des requetes JSON : 64 Ko au plus, annonces (Content-Length) ou non (envoi
+    par morceaux), routes sans session comprises. Les envois de fichiers ont leurs limites."""
+    async def morceaux(n):
+        for _ in range(n):
+            yield b"x" * 1024
+
+    async def scenario():
+        async with FauxCollecteur() as faux:
+            async with console(tmp_path, adresse_commandes=faux.adresse) as c:
+                entetes = {"Authorization": f"Bearer {c.jeton}", "Host": "localhost",
+                           "Origin": c.cfgc.origine}
+                gros = b'{"allume": true, "x": "' + b"a" * 70_000 + b'"}'
+                async with httpx.AsyncClient(timeout=10) as h:
+                    for chemin in ("/api/direct_public", "/api/acces/connexion/debut",
+                                   "/api/acces/inscription/debut"):
+                        r = await h.post(c.url + chemin, content=gros, headers=entetes)
+                        assert r.status_code == 413, chemin
+                        r = await h.post(c.url + chemin, content=morceaux(65), headers=entetes)
+                        assert r.status_code == 413, chemin
+                    assert faux.recues == []
+                    # juste sous la limite, et par morceaux : servi normalement
+                    corps = b'{"allume": true, "x": "' + b"a" * 65_000 + b'"}'
+                    r = await h.post(c.url + "/api/direct_public", content=corps, headers=entetes)
+                    assert r.status_code == 200
+                    r = await h.post(c.url + "/api/direct_public", headers=entetes,
+                                     content=_un_morceau(b'{"allume": false}'))
+                    assert r.status_code == 200
+                    assert faux.recues == [{"cmd": "direct_public", "allume": True},
+                                           {"cmd": "direct_public", "allume": False}]
+                    # un envoi de fichier n'est pas borne a 64 Ko
+                    r = await h.put(c.url + "/api/imports/b.jsonl", headers=entetes,
+                                    content=b"{}\n" * 40_000)
+                    assert r.status_code != 413
+    lancer(scenario())
+
+
+async def _un_morceau(donnees):
+    yield donnees
