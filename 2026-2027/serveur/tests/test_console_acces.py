@@ -489,3 +489,16 @@ def test_commande_invitation(tmp_path, capsys):
         assert "invitation" in {l["action"] for l in base_console.journal(conn)}
     finally:
         conn.close()
+
+
+def test_commande_invitation_refuse_root(tmp_path, capsys, monkeypatch):
+    """Lancee en root, la commande laisserait console.db-wal/-shm a root : la console ne
+    pourrait plus ecrire. Elle refuse et donne la bonne forme."""
+    conf = _conf(tmp_path)
+    monkeypatch.setattr(invitation.os, "geteuid", lambda: 0, raising=False)
+    assert invitation.main(["--config", str(conf), "--nom", "Alice"]) == 2
+    erreur = capsys.readouterr().err
+    assert "root" in erreur and "sudo -u hydro-console" in erreur
+    assert not list(tmp_path.rglob("console.db*"))
+    monkeypatch.setattr(invitation.os, "geteuid", lambda: 1000, raising=False)
+    assert invitation.main(["--config", str(conf), "--nom", "Alice"]) == 0
