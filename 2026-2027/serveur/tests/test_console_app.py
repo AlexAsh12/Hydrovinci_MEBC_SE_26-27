@@ -104,3 +104,14 @@ def test_pages_chemin(tmp_path):
         assert c.get("/api/inconnue").status_code == 401   # pas de page servie sous /api
         assert c.get("/carte/monde.pmtiles").status_code == 404
         assert c.post("/index.html", headers={"Origin": "http://localhost:8081"}).status_code == 405
+
+
+def test_pas_d_encadrement(tmp_path):
+    """Aucune page de la console ne peut etre montree dans un cadre d'un autre site."""
+    with TestClient(_app(tmp_path), base_url="http://localhost") as c:
+        reponses = [c.get("/"), c.get("/direct.js"), c.get("/api/ping"), c.get("/api/etat"),
+                    c.get("/absent.js"), c.get("/api/ping", headers={"Host": "evil.example"})]
+        assert [r.status_code for r in reponses] == [200, 200, 200, 401, 404, 400]
+        for r in reponses:
+            assert r.headers["x-frame-options"] == "DENY"
+            assert r.headers["content-security-policy"] == "frame-ancestors 'none'"

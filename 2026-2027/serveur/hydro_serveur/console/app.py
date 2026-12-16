@@ -13,7 +13,8 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
-from starlette.types import Scope
+from starlette.datastructures import MutableHeaders
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from ..collecteur import maintenant_ms
 from ..config import Config, ConfigConsole
@@ -33,6 +34,26 @@ TYPES = {
 SANS_CACHE = {".html", ".js", ".mjs", ".css"}   # une mise a jour se voit tout de suite
 
 journal = logging.getLogger(__name__)
+# Jamais dans un cadre d'un autre site (clics detournes). Une CSP complete (default-src)
+# reste a faire : elle demande de verifier MapLibre (workers blob:) et les styles en ligne.
+SANS_CADRE = {"X-Frame-Options": "DENY", "Content-Security-Policy": "frame-ancestors 'none'"}
+
+
+def interdire_cadre(app: ASGIApp) -> ASGIApp:
+    """Middleware : en-tetes SANS_CADRE sur toutes les reponses."""
+    async def garde(scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await app(scope, receive, send)
+            return
+
+        async def envoyer(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                entetes = MutableHeaders(scope=message)
+                for nom, valeur in SANS_CADRE.items():
+                    entetes[nom] = valeur
+            await send(message)
+        await app(scope, receive, envoyer)
+    return garde
 
 
 def _entetes_page(chemin: Path, response: Response) -> Response:
@@ -129,6 +150,7 @@ def creer_app(cfg: Config, cfgc: ConfigConsole, *,
     app = Starlette(
         routes=routes,
         middleware=[
+            Middleware(interdire_cadre),
             Middleware(TrustedHostMiddleware, allowed_hosts=sorted(cfgc.hotes)),
             Middleware(limiter_corps),
             Middleware(verifier_origine, origine=cfgc.origine),
