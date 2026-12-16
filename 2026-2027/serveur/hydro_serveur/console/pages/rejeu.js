@@ -603,6 +603,7 @@ export function demarrerHistorique() {
   if (!vue) creerVue();
   arreterHistorique();
   chargerSorties(genVue);
+  api("/api/balises").then((r) => vue.carte.balises(r.balises)).catch(() => { /* carte sans balises */ });
   periodeParDefaut();
   if (periode && !traceP) chargerTrace(generation);   // coupee en quittant la vue
   vue.courbes.reprendre();

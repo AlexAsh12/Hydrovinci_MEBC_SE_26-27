@@ -15,7 +15,7 @@ import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
-from . import base, importation, public, sorties
+from . import balises, base, importation, public, sorties
 from .config import Config, ErreurConfig, charger
 from .flux import SILENCE_S, SONDAGE_S, EtatLien, Lien, faut_il_rester
 from .local import Canal, Commandes, adresse_reelle, ouvrir_serveur
@@ -106,6 +106,12 @@ class Collecteur:
             "sorties": self._cmd_sorties,
             "sortie_publier": self._cmd_sortie_publier,
             "sortie_modifier": self._cmd_sortie_modifier,
+            "balises": self._cmd_balises,
+            "balises_ajouter": self._cmd_balises_ajouter,
+            "balise_modifier": self._cmd_balise_modifier,
+            "balise_supprimer": self._cmd_balise_supprimer,
+            "balises_vider": self._cmd_balises_vider,
+            "balises_publiques": self._cmd_balises_publiques,
         })
         self._lien = Lien(config.url_flux, self._sur_evenement, self._sur_etat, self._decision,
                           maintenant, silence_s, sondage_s, hote=config.hote_bateau)
@@ -118,6 +124,7 @@ class Collecteur:
         c = self._config
         self._connc = base.ouvrir(c.base_complete)
         self._connp = public.ouvrir_public(c.base_publique)
+        balises.recopier(self._connc, self._connp)
         self._direct_public = base.reglage(self._connc, "direct_public", "0") == "1"
         self._suivi_permanent = base.reglage(self._connc, "suivi_permanent", "0") == "1"
         if self._direct_public:
@@ -476,6 +483,40 @@ class Collecteur:
         self._rafraichir(avant["debut_ms"], avant["fin_ms"])
         self._rafraichir(apres["debut_ms"], apres["fin_ms"])
         return {}
+
+    # --- balises du parcours ---
+
+    def _balises(self) -> dict:
+        """Reponse de toutes les commandes de balises : la liste a jour."""
+        return {"balises": balises.lister(self._connc),
+                "publiques": balises.sont_publiques(self._connc)}
+
+    def _balises_changees(self) -> dict:
+        balises.recopier(self._connc, self._connp)
+        return self._balises()
+
+    async def _cmd_balises(self, req: dict) -> dict:
+        return self._balises()
+
+    async def _cmd_balises_ajouter(self, req: dict) -> dict:
+        balises.ajouter(self._connc, req.get("balises"))
+        return self._balises_changees()
+
+    async def _cmd_balise_modifier(self, req: dict) -> dict:
+        balises.modifier(self._connc, _entier(req, "id"), req)
+        return self._balises_changees()
+
+    async def _cmd_balise_supprimer(self, req: dict) -> dict:
+        balises.supprimer(self._connc, _entier(req, "id"))
+        return self._balises_changees()
+
+    async def _cmd_balises_vider(self, req: dict) -> dict:
+        balises.supprimer(self._connc, None)
+        return self._balises_changees()
+
+    async def _cmd_balises_publiques(self, req: dict) -> dict:
+        balises.rendre_publiques(self._connc, _booleen(req, "publiques"))
+        return self._balises_changees()
 
 
 async def _tourner(config: Config) -> None:

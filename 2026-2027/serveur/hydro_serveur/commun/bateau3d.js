@@ -13,8 +13,16 @@ import { MercatorCoordinate } from "./lib/maplibre-gl.mjs";
 
 const MODELE = new URL("modeles/bateau.glb", import.meta.url).href;
 const TOUR_TERRE_M = 40075016.686;
-const TAILLE_MIN_PX = 130;      // vu de loin, le bateau est agrandi pour rester visible
+// Vu de loin, le bateau est agrandi pour rester visible, mais de moins en moins : sinon il
+// couvrirait des quartiers entiers. Plus loin encore, carte.js le remplace par un point.
+const TAILLE_MIN_PX = { pres: 130, loin: 40 };
+const ZOOM_TAILLE = { pres: 18, loin: 15 };
 const RAD = Math.PI / 180;
+
+function tailleMin(zoom) {
+  const part = (zoom - ZOOM_TAILLE.loin) / (ZOOM_TAILLE.pres - ZOOM_TAILLE.loin);
+  return TAILLE_MIN_PX.loin + (TAILLE_MIN_PX.pres - TAILLE_MIN_PX.loin) * Math.min(1, Math.max(0, part));
+}
 
 /* Les lumieres de la carte n'existent pas pour three.js, et sa camera est fondue dans la
  * matrice de la carte : des matieres mates, sans reflet qui dependrait d'elle */
@@ -73,7 +81,7 @@ export async function creerBateau3d() {
         const m = MercatorCoordinate.fromLngLat([position.lon, position.lat], altitude);
         const u = m.meterInMercatorCoordinateUnits();
         const mParPx = TOUR_TERRE_M * Math.cos(position.lat * RAD) / (512 * 2 ** carte.getZoom());
-        bateau.scale.setScalar(Math.max(1, TAILLE_MIN_PX * mParPx / longueur));
+        bateau.scale.setScalar(Math.max(1, tailleMin(carte.getZoom()) * mParPx / longueur));
         // x est, y haut, z sud (metres) -> Mercator (x est, y sud, z haut)
         local.set(u, 0, 0, m.x, 0, 0, u, m.y, 0, u, 0, m.z, 0, 0, 0, 1);
         camera.projectionMatrix.fromArray(args.defaultProjectionData.mainMatrix).multiply(local);

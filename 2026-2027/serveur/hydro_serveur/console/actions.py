@@ -13,6 +13,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from ..commande import envoyer
+from ..public import nombre
 from .acces import _tailscale
 from .base_console import journaliser
 
@@ -134,6 +135,26 @@ def _champs_dater(corps: dict) -> dict:
     return {"fichier": _entier(corps, "fichier"), "debut_ms": _entier(corps, "debut_ms")}
 
 
+def _nombre(corps: dict, cle: str) -> float:
+    valeur = corps.get(cle)
+    if not nombre(valeur):
+        raise CorpsInvalide(f"{cle} : nombre attendu")
+    return valeur
+
+
+def _une_balise(corps) -> dict:
+    if not isinstance(corps, dict):
+        raise CorpsInvalide("balise : objet attendu")
+    return {"nom": _texte(corps, "nom"), "lat": _nombre(corps, "lat"),
+            "lon": _nombre(corps, "lon"), "couleur": _texte(corps, "couleur")}
+
+
+def _champs_balises(corps: dict) -> dict:
+    if not isinstance(corps.get("balises"), list):
+        raise CorpsInvalide("balises : liste attendue")
+    return {"balises": [_une_balise(b) for b in corps["balises"]]}
+
+
 async def _vers_bateau(request: Request, chemin: str, corps: str):
     """POST vers le bateau ; rend (statut stocke, erreur ou None, code de reponse)."""
     try:
@@ -211,6 +232,20 @@ routes = [
     Route("/api/fichiers", _lecture("fichiers")),
     Route("/api/fichiers/dater", _ecriture("dater", "dater", _champs_dater, longue=True),
           methods=["POST"]),
+    Route("/api/balises", _lecture("balises")),
+    Route("/api/balises/ajouter",
+          _ecriture("balises_ajouter", "balises_ajouter", _champs_balises), methods=["POST"]),
+    Route("/api/balises/modifier",
+          _ecriture("balise_modifier", "balise_modifier",
+                    lambda c: {"id": _entier(c, "id"), **_une_balise(c)}), methods=["POST"]),
+    Route("/api/balises/supprimer",
+          _ecriture("balise_supprimer", "balise_supprimer",
+                    lambda c: {"id": _entier(c, "id")}), methods=["POST"]),
+    Route("/api/balises/vider",
+          _ecriture("balises_vider", "balises_vider", lambda c: {}), methods=["POST"]),
+    Route("/api/balises/publiques",
+          _ecriture("balises_publiques", "balises_publiques",
+                    lambda c: {"publiques": _booleen(c, "publiques")}), methods=["POST"]),
     Route("/api/message", message, methods=["POST"]),
     Route("/api/reseau", reseau, methods=["POST"]),
     Route("/api/messages", messages),

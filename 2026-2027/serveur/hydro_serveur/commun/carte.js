@@ -1,9 +1,9 @@
 /*
  * Carte (MapLibre GL) en 2D ou en 3D : seul module qui dessine la carte, pour la console et
  * le site public.
- *   creerCarte(conteneur, { defaut, cle, surMode }) ->
+ *   creerCarte(conteneur, { defaut, cle, surMode, surPointer }) ->
  *     { bateau(position, attitude), trace(points), traceComplete(points), cadrer(points),
- *       centrer(), retirer(), mode() }
+ *       balises(liste), centrer(), retirer(), mode() }
  *   defaut : "2d" ou "3d" au premier passage ; cle : nom sous lequel le navigateur retient le
  *   choix ; surMode(mode) : appelee a chaque changement.
  *   position : { lat, lon } ou null (pas de position) ;
@@ -14,6 +14,9 @@
  *   positions : rien n'est dessine entre les deux bouts).
  *   trace : ligne pleine (direct : sortie en cours ; rejeu : parcours deja fait).
  *   traceComplete : ligne pale sous la trace (rejeu : toute la periode) ; [] l'efface.
+ *   balises : points du parcours, [{ nom, lat, lon, couleur }] (couleurs : COULEURS_BALISE) ;
+ *   "retirer" ne les enleve pas. surPointer({ lat, lon }) : clic sur la carte, sans la deplacer.
+ *   De loin, le bateau devient un simple point (ZOOM_POINT).
  *   retirer : enleve le bateau et les traces (autre sortie, ou plus rien a montrer).
  *   cadrer : montre tous les points et cesse de suivre le bateau (Centrer le refait suivre).
  * 2D : vue de dessus, legere ; rien de la 3D n'est charge (ni three.js, ni modele, ni relief).
@@ -33,6 +36,13 @@ const ZOOM_BATEAU = 15;
 const ZOOM_BATEAU_3D = 20.4;
 const INCLINAISON_3D = 76;
 const HAUTEUR_LIBRE_3D = 0.3;        // part du haut de la vue laissee au paysage
+const ZOOM_POINT = { "2d": 12, "3d": 15 };   // en dessous, le bateau est un point
+const RAYON_BALISE_M = 0.9, HAUTEUR_BALISE_M = 1.8;
+const ZOOM_BALISE_3D = 17.5;         // plus pres, la balise est un volume a sa vraie taille
+const NOM_BALISE = { "2d": [0, -0.9],  // en 3D, le nom monte avec le volume qui grandit
+  "3d": ["interpolate", ["exponential", 2], ["zoom"], ZOOM_BALISE_3D, ["literal", [0, -0.9]], 22, ["literal", [0, -11]]] };
+export const COULEURS_BALISE = { jaune: "#ffd60a", orange: "#ff7a00", rouge: "#e03131",
+  vert: "#2f9e44", blanc: "#ffffff", noir: "#212529" };
 const FOND_UNI = "#dfe8ef";
 const CIEL = { "sky-color": "#6fb2ee", "horizon-color": "#e3f0fa", "fog-color": "#dbe9f5",
   "sky-horizon-blend": 0.6, "horizon-fog-blend": 0.6, "fog-ground-blend": 0.85 };
@@ -123,6 +133,22 @@ function geojson(points) {
     geometry: { type: "MultiLineString", coordinates: lignes } };
 }
 
+/* Balises en deux sources : des points (pastille et nom) et des ronds (volume en 3D) */
+function geojsonBalises(liste) {
+  const point = [], rond = [];
+  for (const { nom, lat, lon, couleur } of liste) {
+    const properties = { nom, couleur: COULEURS_BALISE[couleur] ?? COULEURS_BALISE.jaune };
+    point.push({ type: "Feature", properties, geometry: { type: "Point", coordinates: [lon, lat] } });
+    const dLat = RAYON_BALISE_M / 111320, dLon = dLat / Math.cos((lat * Math.PI) / 180);
+    const tour = Array.from({ length: 17 }, (_, i) => {
+      const a = ((i % 16) * Math.PI) / 8;
+      return [lon + dLon * Math.cos(a), lat + dLat * Math.sin(a)];
+    });
+    rond.push({ type: "Feature", properties, geometry: { type: "Polygon", coordinates: [tour] } });
+  }
+  return [point, rond].map((features) => ({ type: "FeatureCollection", features }));
+}
+
 /* Boutons de la carte : "Centrer" (remet la carte sur le bateau et la fait suivre) et le
  * passage 2D / 3D */
 class Commandes {
@@ -153,15 +179,17 @@ class Commandes {
   }
 }
 
-export function creerCarte(conteneur, { defaut = "2d", cle = null, surMode = null } = {}) {
+export function creerCarte(conteneur, { defaut = "2d", cle = null, surMode = null, surPointer = null } = {}) {
   let carte = null;
   let prete = false;
   let chargee = false;        // sources et couches de la trace posees
   let suivre = true;          // la carte suit le bateau tant qu'on ne la deplace pas
   let cadree = false;         // premier cadrage sur le bateau fait
-  let position = null, points = [], complete = [];
+  let position = null, connue = null;      // actuelle (ou null), et derniere connue
+  let points = [], complete = [];
   let attitude = { cap: null, roulis: null, tangage: null };
   let traceAJour = true, completeAJour = true;
+  let parcours = [], parcoursAJour = true;      // balises
   let aCadrer = null;         // points a montrer des que la carte est prete
   let mode = "2d";
   let bateau3d = null;        // cree au premier passage en 3D
@@ -181,6 +209,10 @@ export function creerCarte(conteneur, { defaut = "2d", cle = null, surMode = nul
   element.innerHTML = SVG_BATEAU;
   const marqueur = new maplibregl.Marker({ element, rotationAlignment: "map", pitchAlignment: "map" });
   let marqueurPose = false;
+  const rond = document.createElement("div");
+  rond.className = "bateau-point";
+  const point = new maplibregl.Marker({ element: rond });
+  let pointPose = false;
   let perdu = false;
 
   const commandes = new Commandes(() => centrer(), () => {
@@ -217,17 +249,30 @@ export function creerCarte(conteneur, { defaut = "2d", cle = null, surMode = nul
     carte.jumpTo(vue);
   }
 
+  /* Le bateau est montre par un point (de loin), le modele (3D) ou la fleche (2D). Position
+   * perdue : il reste, pali, a la derniere connue */
+  function montrerBateau() {
+    const enPoint = !!connue && carte.getZoom() < ZOOM_POINT[mode];
+    const enFleche = !!connue && !enPoint && mode === "2d";
+    if (enPoint) point.setLngLat([connue.lon, connue.lat]);
+    if (enFleche) marqueur.setLngLat([connue.lon, connue.lat]).setRotation(attitude.cap ?? 0);
+    if (enPoint !== pointPose) { if (enPoint) point.addTo(carte); else point.remove(); }
+    if (enFleche !== marqueurPose) { if (enFleche) marqueur.addTo(carte); else marqueur.remove(); }
+    pointPose = enPoint;
+    marqueurPose = enFleche;
+    bateau3d?.montrer(mode === "3d" && !enPoint);
+  }
+
   function appliquer() {
     if (!prete) return;
     const en3d = mode === "3d";
     if (position) {
-      if (!en3d) marqueur.setLngLat([position.lon, position.lat]).setRotation(attitude.cap ?? 0);
-      if (!en3d && !marqueurPose) { marqueur.addTo(carte); marqueurPose = true; }
       suivreBateau();
     }
+    montrerBateau();
     if (perdu !== !position) {
       perdu = !position;
-      element.classList.toggle("perdu", perdu);
+      for (const e of [element, rond]) e.classList.toggle("perdu", perdu);
       bateau3d?.perdu(perdu);
     }
     if (en3d) {
@@ -241,6 +286,12 @@ export function creerCarte(conteneur, { defaut = "2d", cle = null, surMode = nul
     if (!completeAJour) {
       carte.getSource("trace-complete").setData(geojson(complete));
       completeAJour = true;
+    }
+    if (!parcoursAJour) {
+      const [pastilles, volumes] = geojsonBalises(parcours);
+      carte.getSource("balises").setData(pastilles);
+      carte.getSource("balises-volume").setData(volumes);
+      parcoursAJour = true;
     }
     if (aCadrer) {
       const b = new maplibregl.LngLatBounds();
@@ -285,6 +336,8 @@ export function creerCarte(conteneur, { defaut = "2d", cle = null, surMode = nul
     carte.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
     carte.addControl(commandes, "top-left");
     carte.on("dragstart", () => { suivre = false; });
+    carte.on("zoom", () => { if (prete) montrerBateau(); });
+    if (surPointer) carte.on("click", (e) => surPointer({ lat: e.lngLat.lat, lon: e.lngLat.lng }));
     // originalEvent : geste de l'utilisateur, pas un mouvement fait par ce module
     for (const g of ["zoom", "rotate", "pitch"]) {
       carte.on(g + "start", (e) => {
@@ -321,7 +374,9 @@ export function creerCarte(conteneur, { defaut = "2d", cle = null, surMode = nul
       carte.addLayer({ id: "trace", type: "line", source: "trace",
         layout: { "line-join": "round", "line-cap": "round" },
         paint: { "line-color": "#d6336c", "line-width": 3, "line-opacity": 0.85 } });
+      ajouterBalises(!!style.glyphs);
       prete = true;
+      parcoursAJour = false;
       traceAJour = false;
       completeAJour = false;
       appliquer();
@@ -329,10 +384,29 @@ export function creerCarte(conteneur, { defaut = "2d", cle = null, surMode = nul
     });
   })();
 
+  function ajouterBalises(noms) {
+    for (const s of ["balises", "balises-volume"]) {
+      carte.addSource(s, { type: "geojson", data: geojson([]), maxzoom: 24 });
+    }
+    carte.addLayer({ id: "balises-volume", type: "fill-extrusion", source: "balises-volume",
+      minzoom: ZOOM_BALISE_3D, layout: { visibility: "none" },
+      paint: { "fill-extrusion-color": ["get", "couleur"], "fill-extrusion-height": HAUTEUR_BALISE_M } });
+    carte.addLayer({ id: "balises", type: "circle", source: "balises",
+      paint: { "circle-color": ["get", "couleur"], "circle-stroke-color": "#17202a",
+        "circle-radius": ["interpolate", ["linear"], ["zoom"], 8, 3, 14, 7],
+        "circle-stroke-width": ["interpolate", ["linear"], ["zoom"], 8, 1, 14, 2] } });
+    if (noms) {
+      carte.addLayer({ id: "balises-noms", type: "symbol", source: "balises", minzoom: 11,
+        layout: { "text-field": ["get", "nom"], "text-font": ["Noto Sans Medium"], "text-size": 13,
+          "text-anchor": "bottom", "text-offset": NOM_BALISE["2d"] },
+        paint: { "text-color": "#17202a", "text-halo-color": "#ffffff", "text-halo-width": 1.6 } });
+    }
+  }
+
   function reprendre() {
     if (bateau3d && !carte.getLayer("bateau-3d")) carte.addLayer(bateau3d.couche);
     prete = true;
-    traceAJour = completeAJour = false;
+    traceAJour = completeAJour = parcoursAJour = false;
     if (decor) regler(mode === "3d", false);
     appliquer();
   }
@@ -373,7 +447,7 @@ export function creerCarte(conteneur, { defaut = "2d", cle = null, surMode = nul
     }
     aplats = couches.filter((c) => c.type === "fill" && COULEURS_3D[c["source-layer"]])
       .map((c) => [c.id, c.paint["fill-color"], COULEURS_3D[c["source-layer"]]]);
-    etiquettes2d = couches.filter((c) => c.type === "symbol" && !/places/.test(c.id)).map((c) => c.id);
+    etiquettes2d = couches.filter((c) => c.type === "symbol" && !/places|balises/.test(c.id)).map((c) => c.id);
     couches3d = ids;
     decor = true;
   }
@@ -400,8 +474,8 @@ export function creerCarte(conteneur, { defaut = "2d", cle = null, surMode = nul
     if (!prete) throw new Error("contexte WebGL perdu");
     carte.addLayer(nouveau.couche);
     nouveau.perdu(perdu);
-    nouveau.montrer(true);
     bateau3d = nouveau;
+    montrerBateau();
   }
 
   /* En 3D, le bateau se place sous le milieu de la vue : le paysage garde le haut */
@@ -414,7 +488,12 @@ export function creerCarte(conteneur, { defaut = "2d", cle = null, surMode = nul
   function regler(mode3d, cadrer = true) {
     for (const id of couches3d) carte.setLayoutProperty(id, "visibility", mode3d ? "visible" : "none");
     for (const [id, en2d, en3d] of aplats) carte.setPaintProperty(id, "fill-color", mode3d ? en3d : en2d);
-    bateau3d?.montrer(mode3d);
+    montrerBateau();
+    carte.setLayoutProperty("balises-volume", "visibility", mode3d ? "visible" : "none");
+    if (carte.getLayer("balises-noms")) {
+      carte.setLayoutProperty("balises-noms", "text-offset", NOM_BALISE[mode3d ? "3d" : "2d"]);
+    }
+    carte.setLayerZoomRange("balises", 0, mode3d ? ZOOM_BALISE_3D : 24);
     carte.setTerrain(mode3d && relief ? { source: "relief", exaggeration: 1 } : null);
     carte.setSky(mode3d ? CIEL : undefined);
     // au loin, la ou il n'y a plus de tuiles : une brume plutot que le fond de la page
@@ -428,7 +507,6 @@ export function creerCarte(conteneur, { defaut = "2d", cle = null, surMode = nul
     if (!cadrer) return;
     if (mode3d) {
       carte.setMaxPitch(80);
-      if (marqueurPose) { marqueur.remove(); marqueurPose = false; }
       derriere = true;
       const suivi = suivre && position;
       carte.jumpTo({ pitch: INCLINAISON_3D,
@@ -484,6 +562,7 @@ export function creerCarte(conteneur, { defaut = "2d", cle = null, surMode = nul
   return {
     bateau(nouvelle, angles) {
       position = nouvelle;
+      connue = nouvelle ?? connue;
       attitude = { cap: angles?.cap ?? null, roulis: angles?.roulis ?? null, tangage: angles?.tangage ?? null };
       appliquer();
     },
@@ -504,10 +583,15 @@ export function creerCarte(conteneur, { defaut = "2d", cle = null, surMode = nul
       suivre = false;
       appliquer();
     },
+    balises(liste) {
+      if (JSON.stringify(liste) === JSON.stringify(parcours)) return;      // relue sans changement
+      parcours = liste;
+      parcoursAJour = false;
+      appliquer();
+    },
     centrer,
     retirer() {
-      position = null;
-      if (marqueurPose) { marqueur.remove(); marqueurPose = false; }
+      position = connue = null;
       bateau3d?.retirer();
       points = []; complete = [];
       traceAJour = completeAJour = false;

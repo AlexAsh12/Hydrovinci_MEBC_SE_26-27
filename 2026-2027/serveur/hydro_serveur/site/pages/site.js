@@ -17,6 +17,18 @@ const carte = creerCarte(document.getElementById("carte"), {
   surMode: () => { direct.planifier(); rejeu.planifier(); },
 });
 
+/* Balises du parcours, si l'equipe les montre au public */
+const PERIODE_BALISES_MS = 60000;
+async function lireBalises() {
+  if (document.hidden) return;
+  try {
+    const r = await fetch("/api/balises", { cache: "no-store" });
+    if (r.ok) carte.balises(await r.json());
+  } catch { /* site injoignable : dit par la vue en cours */ }
+}
+lireBalises();
+setInterval(lireBalises, PERIODE_BALISES_MS);
+
 function choisirVue() {
   const sortie = /^#sortie-(\d{1,9})$/.exec(location.hash);
   const enRejeu = sortie || location.hash === "#rejeu";

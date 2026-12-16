@@ -27,6 +27,7 @@ CREATE INDEX IF NOT EXISTS vitesse_ts ON vitesse(ts);
 CREATE INDEX IF NOT EXISTS imu_ts ON imu(ts);
 CREATE INDEX IF NOT EXISTS batteries_ts ON batteries(ts);
 CREATE TABLE IF NOT EXISTS sorties (id INTEGER PRIMARY KEY, debut_ms, fin_ms, nom, distance_m, vmax_ms);
+CREATE TABLE IF NOT EXISTS balises (nom TEXT NOT NULL, lat REAL NOT NULL, lon REAL NOT NULL, couleur TEXT NOT NULL);
 """
 _TABLES_TEMPS = ("gps", "vitesse", "imu", "batteries")
 
@@ -170,6 +171,14 @@ def inserer_public(connp, evenements: Iterable[dict]) -> int:
             continue
         n += 1
     return n
+
+
+def remplacer_balises(connp, liste: Iterable[dict]) -> None:
+    """Balises du parcours que l'equipe montre au public ; liste vide : aucune."""
+    with connp:
+        connp.execute("DELETE FROM balises")
+        connp.executemany("INSERT INTO balises (nom, lat, lon, couleur) VALUES (?, ?, ?, ?)",
+                          [(b["nom"], b["lat"], b["lon"], b["couleur"]) for b in liste])
 
 
 def _zones(connc, debut_ms: int, fin_ms: int, direct_depuis_ms: int | None) -> list[tuple[int, int]]:

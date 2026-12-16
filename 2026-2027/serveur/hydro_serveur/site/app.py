@@ -172,6 +172,10 @@ async def route_sorties(request: Request) -> Response:
     return await _lire(request, ("sorties",), GARDE_LISTE_S, rejeu.lister)
 
 
+async def route_balises(request: Request) -> Response:
+    return await _lire(request, ("balises",), GARDE_LISTE_S, rejeu.balises)
+
+
 async def _lire_sortie(request: Request, fonction, *args: int) -> Response:
     """Reponse sur une sortie encore publiee au moment de la demande."""
     if not NUMERO.fullmatch(request.path_params["ident"]):
@@ -229,6 +233,7 @@ def creer_app(cfg: Config, cfgs: ConfigSite, *, maintenant: Callable[[], int] = 
             Route("/api/direct", route_direct),
             Route("/api/trace", route_trace),
             Route("/api/sorties", route_sorties),
+            Route("/api/balises", route_balises),
             Route("/api/sorties/{ident}", route_sortie),
             Route("/api/sorties/{ident}/tranches/{n}", route_tranche),
             *cartes.routes,

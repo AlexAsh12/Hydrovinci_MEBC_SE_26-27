@@ -90,7 +90,7 @@ def test_pages_administration(tmp_path):
             assert r.headers["cache-control"] == "no-cache", nom
         page = c.get("/").text
         assert "./admin.js" in page
-        for vue in ("sorties", "imports", "messages", "membres", "sante", "journal"):
+        for vue in ("sorties", "balises", "imports", "messages", "membres", "sante", "journal"):
             assert f'data-vue="{vue}"' in page, vue
             assert f'id="vue-{vue}"' in page, vue
 

@@ -70,7 +70,9 @@ main { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 }
 .bateau-marque { width: 34px; height: 34px; }
 .bateau-marque svg { display: block; width: 100%; height: 100%; }
-.bateau-marque.perdu { opacity: 0.4; }
+.bateau-point { width: 14px; height: 14px; border-radius: 50%; background: #d6336c; border: 2px solid #fff;
+  box-shadow: 0 0 0 1px rgba(23, 32, 42, 0.35); }
+.bateau-marque.perdu, .bateau-point.perdu { opacity: 0.4; }
 .maplibregl-map { font: inherit; }
 .maplibregl-ctrl-group { color-scheme: light; }
 .maplibregl-ctrl-group button { border-radius: 0; }

@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Vérification de coordonnees.js</title>
+<style>
+  body { font: 15px/1.4 system-ui, sans-serif; margin: 2em; }
+  #resultat { font-size: 2em; font-weight: 700; }
+  li { font-family: ui-monospace, monospace; }
+</style>
+</head>
+<body>
+<h1>Vérification de coordonnees.js</h1>
+<p id="resultat">…</p>
+<ul id="ecarts"></ul>
+<script type="module">
+  import { ecrire, lireLigne, lireLignes, montrer } from "../coordonnees.js";
+
+  const ecarts = [];
+  let n = 0;
+  function lit(ligne, nom, lat, lon) {
+    n++;
+    const r = lireLigne(ligne);
+    if (r.nom !== nom || !(Math.abs(r.lat - lat) < 1e-6) || !(Math.abs(r.lon - lon) < 1e-6)) {
+      ecarts.push(`${ligne} : obtenu ${JSON.stringify(r)}`);
+    }
+  }
+  function vrai(nom, ok) { n++; if (!ok) ecarts.push(nom); }
+
+  lit("43.7350 7.4250", "", 43.735, 7.425);
+  lit("Bouée 1 ; 43.7350 ; 7.4250", "Bouée 1", 43.735, 7.425);
+  lit("Bouée 1 43.7350, 7.4250", "Bouée 1", 43.735, 7.425);
+  lit("Bouée 12: 43.7350,7.4250", "Bouée 12", 43.735, 7.425);
+  lit("B2\t43,7350\t7,4250", "B2", 43.735, 7.425);
+  lit("43,7350, 7,4250", "", 43.735, 7.425);
+  lit("43,7350;7,4250", "", 43.735, 7.425);
+  lit("Porte A 43°44.100'N 7°25.500'E", "Porte A", 43.735, 7.425);
+  lit("43° 44.100' N, 007° 25.500' E", "", 43.735, 7.425);
+  lit("43°44,100′N 7°25,500′E", "", 43.735, 7.425);
+  lit("Start N 43°44'06.0\" E 7°25'30.0\"", "Start", 43.735, 7.425);
+  lit("43°44'06\"N 7°25'30\"E", "", 43.735, 7.425);
+  lit("43º44’06’’N 7º25’30’’E", "", 43.735, 7.425);
+  lit("Fin (45.99 N, 9.256 E", "Fin", 45.99, 9.256);
+  lit("7.4250 E 43.7350 N", "", 43.735, 7.425);
+  lit("48.85 N 2.35 O", "", 48.85, -2.35);
+  lit("48.85 N 2.35 W", "", 48.85, -2.35);
+  lit("-33.5 -70.25", "", -33.5, -70.25);
+  lit("45 9", "", 45, 9);
+  lit("Bouée 43.7350 7.4250", "Bouée", 43.735, 7.425);
+  lit("Arrivée N43.7350 E7.4250", "Arrivée", 43.735, 7.425);
+  for (const faux of ["", "Bouée", "43.7350", "95.0 7.0", "43.7 190.5", "43.7 N 7.4 N", "43°75.0'N 7°0.0'E",
+    "43 44 06 N 7 25 30 E", "43 44.1 N 7 25.5 E", "Bouée 43.7350 7.4250 12", "43.7350 7.4250 12.5"]) {
+    const r = lireLigne(faux);
+    vrai(`« ${faux} » devrait être refusé : ${JSON.stringify(r)}`, !!r.erreur);
+  }
+  const l = lireLignes("A 43.1 7.1\n\n B 43.2 7.2\r\nzut\n");
+  vrai("deux balises et une erreur", l.balises.length === 2 && l.erreurs.length === 1 && l.erreurs[0].startsWith("ligne 4"));
+  lit(ecrire(43.735, -7.425), "", 43.735, -7.425);
+  vrai("montrer", montrer(43.735, -7.425) === "43,73500° N  7,42500° O");
+
+  document.getElementById("resultat").textContent = ecarts.length ? `${ecarts.length} écart(s)` : "tout est bon";
+  for (const e of ecarts) document.getElementById("ecarts").append(Object.assign(document.createElement("li"), { textContent: e }));
+  document.title = `${n - ecarts.length} / ${n}`;
+</script>
+</body>
+</html>

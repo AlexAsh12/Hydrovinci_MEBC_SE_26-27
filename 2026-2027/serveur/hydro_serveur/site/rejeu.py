@@ -96,6 +96,12 @@ def lire_sortie(base: Path, ident: int) -> dict | None:
                 "trace": _trace(conn, s["debut_ms"], s["fin_ms"])}
 
 
+def balises(base: Path) -> list[dict]:
+    """Balises du parcours, si l'equipe les montre au public."""
+    with closing(ouvrir_lecture(base)) as conn:
+        return [dict(b) for b in conn.execute("SELECT nom, lat, lon, couleur FROM balises")]
+
+
 def trace_direct(base: Path, depuis_ms: int) -> list:
     with closing(ouvrir_lecture(base)) as conn:
         return _trace(conn, depuis_ms, TS_MAX)

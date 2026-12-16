@@ -4,7 +4,8 @@
 <title>Vérification de la vue 3D</title>
 <!-- Page de verification, sans donnees : place le bateau ou on veut, avec l'attitude voulue.
      Sert a controler un nouveau modele (sens de l'avant, echelle, ligne de flottaison).
-     Reglages par l'adresse : verif/vue3d.html?lieu=come&cap=90&roulis=10&tangage=5&zoom=21 -->
+     Reglages par l'adresse : verif/vue3d.html?lieu=come&cap=90&roulis=10&tangage=5&zoom=21
+     &balises=1 : ajoute des balises devant le bateau -->
 <link rel="stylesheet" href="../lib/maplibre-gl.css">
 <link rel="stylesheet" href="../console.css">
 <style>
@@ -21,7 +22,7 @@
 </form>
 <div id="carte" class="carte"></div>
 <script type="module">
-  import { creerCarte } from "../carte.js";
+  import { COULEURS_BALISE, creerCarte } from "../carte.js";
   const LIEUX = { monaco: [43.7360, 7.4330], come: [45.9900, 9.2560], nanterre: [48.9050, 2.2130],
     paris: [48.8350, 2.3870] };
   const formulaire = document.getElementById("reglages");
@@ -40,6 +41,11 @@
     for (const i of formulaire.querySelectorAll("input")) i.previousElementSibling.textContent = i.value + "°";
     carte.bateau({ lat, lon }, { cap: +formulaire.cap.value, roulis: +formulaire.roulis.value,
       tangage: +formulaire.tangage.value });
+  }
+  if (demande.has("balises")) {          // une balise de chaque couleur, a 10 m les unes des autres
+    const [lat, lon] = LIEUX[formulaire.lieu.value];
+    carte.balises(Object.keys(COULEURS_BALISE).map((couleur, i) => ({ nom: "Balise " + couleur, couleur,
+      lat: lat + 0.0001, lon: lon + (i - 2.5) * 0.00012 })));
   }
   formulaire.addEventListener("input", maj);
   maj();

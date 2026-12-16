@@ -403,6 +403,11 @@ async function chargerMessagesPrets() {
   }
 }
 
+/* Balises du parcours : relues a l'ouverture de la vue et avec l'etat */
+async function lireBalises() {
+  try { vue.carte.balises((await api("/api/balises")).balises); } catch { /* gardees telles quelles */ }
+}
+
 async function choisirReseau(priorite) {
   const r = await commande("/api/reseau", { priorite }, $("etat-priorite"), "Changement de priorité…");
   if (r) messageCommande($("etat-priorite"), "Priorité " + NOMS_LIEN[priorite] + " demandée au bateau.");
@@ -433,10 +438,11 @@ export function demarrerDirect() {
   etatConsole = "connexion";
   tracePrechargee = false;
   lireEtat();
+  lireBalises();
   chargerMessagesPrets();
   suivreFlux(gen);
   minuteries = [
-    setInterval(() => { if (!document.hidden) lireEtat(); }, PERIODE_ETAT_MS),
+    setInterval(() => { if (!document.hidden) { lireEtat(); lireBalises(); } }, PERIODE_ETAT_MS),
     setInterval(() => planifier("bandeau", "courbes", "instruments"), PERIODE_HORLOGE_MS),
   ];
   // retour sur l'onglet : relecture tout de suite ; un 401 ramene a la connexion
