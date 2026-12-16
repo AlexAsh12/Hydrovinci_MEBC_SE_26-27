@@ -127,7 +127,7 @@ def sortie_demo(debut_ms: int | None = None) -> list[dict]:
         if k % 50 == 0:                              # toutes les 5 s : module 4G
             ev(up, "sim", actif=1, present=1, carte="prete", reseau=1,
                signal=18 + round(3 * math.sin(s / 30)), techno="LTE", operateur="Monaco Telecom",
-               gps=1, gps_hz=1, fix=1, attente=0, envoyes=0, recus=0)
+               gps=1, gps_hz=1, fix=1, sats=11, attente=0, envoyes=0, recus=0)
         if k % 100 == 0 or k == 1:                   # toutes les 10 s : lien Internet
             ev(up, "reseau", actif="4g", iface="usb0", priorite="wifi", wifi=-1, **{"4g": 1},
                bascule=1, octets_4g=740_000_000 + 900 * k)

@@ -1,11 +1,11 @@
 /*
  * Onglet Bateau : liaison, ESP32, GPS et sa cadence, 4G et forfait restant, priorite
- * Internet, et quand le bateau etait en ligne (enregistre par le serveur).
+ * Internet, et quand le bateau etait en ligne et captait le GPS (enregistre par le serveur).
  */
 import { api, heureServeur } from "./api.js";
 import { cycle, date, dire, el, erreurSession, messageErreur, vider } from "./admin_outils.js";
-import { CadenceGps, duree, etat4g, etatBateau, etatEsp, etatInternet, etatLien, NOMS_LIEN,
-  texteCadence } from "./etat_bateau.js";
+import { CadenceGps, duree, etat4g, etatBateau, etatEsp, etatGps, etatInternet, etatLien, NOMS_LIEN,
+  texteCadence, texteSatellites } from "./etat_bateau.js";
 import { SORTES_SERVEUR, suivreDirect } from "./flux_direct.js";
 
 const PERIODE_HISTORIQUE_MS = 30000;
@@ -13,7 +13,9 @@ const CADENCES = [1, 2, 5, 10];
 const PERIODES = [["24 heures", 24 * 3600000], ["7 jours", 7 * 86400000], ["30 jours", 30 * 86400000]];
 const LIGNES_MAX = 60;
 const GO = 1e9;
-const ETATS = { true: ["En ligne", "ok"], false: ["Hors ligne", "mauvais"], null: ["Serveur sol arrêté", "doux"] };
+const ETATS_LIEN = { true: ["En ligne", "ok"], false: ["Hors ligne", "mauvais"], null: ["Serveur sol arrêté", "doux"] };
+const ETATS_GPS = { position: ["Signal GPS bon", "ok"], satellites: ["Satellites captés, pas de position", "mauvais clair"],
+  rien: ["Aucun satellite capté", "mauvais"], perdu: ["Pas de position", "mauvais"], null: ["Inconnu (bateau hors ligne)", "doux"] };
 
 const vie = cycle();
 const derniers = new Map();
@@ -64,13 +66,17 @@ function creer() {
   e = {
     liaison: el("div"), contact: ligne("Dernier contact"), wifi: ligne("Wi-Fi"), mobile: ligne("4G"),
     esp: el("div"), trames: ligne("Messages reçus"), crc: ligne("Erreurs de transmission"),
-    gps: el("div"), reglage: ligne("Demandées par seconde"), fix: ligne("Position"), etatGps: el("p", { classe: "etat-commande", role: "status" }),
+    gps: el("div"), reglage: ligne("Demandées par seconde"), satellites: ligne("Satellites captés"), mesuree: ligne("Reçues par seconde"), etatGps: el("p", { classe: "etat-commande", role: "status" }),
     reste: el("div"), barre: el("span"), detail: el("small", { classe: "doux" }), module: ligne("Module"),
     total: champ({ max: "2000", required: true }), jour: champ({ step: "1", min: "1", max: "28", required: true }),
     releve: champ({ placeholder: "facultatif" }), etatForfait: el("p", { classe: "etat-commande", role: "status" }),
     internet: ligne("Passe par"), etatPriorite: el("p", { classe: "etat-commande", role: "status" }),
-    frise: el("div", { classe: "frise", role: "img" }), bilan: el("p", { classe: "doux" }),
-    lignes: el("tbody"), etatHistorique: el("p", { classe: "etat-commande", role: "status" }),
+    historiques: [
+      creerHistorique({ titre: "Bateau en ligne", chemin: "/api/presence", champ: "en_ligne", etats: ETATS_LIEN,
+        bon: true, bilan: "En ligne", reseau: true }),
+      creerHistorique({ titre: "Signal GPS", chemin: "/api/signal_gps", champ: "signal", etats: ETATS_GPS,
+        bon: "position", bilan: "Signal bon" }),
+    ],
   };
   e.conteneurBarre = el("div", { classe: "barre", hidden: true }, e.barre);
   e.choixGps = choix(CADENCES, (v) => String(v), reglerGps, "Positions GPS par seconde");
@@ -91,14 +97,11 @@ function creer() {
       carte("Liaison", e.liaison, e.contact.noeud, e.internet.noeud, e.wifi.noeud, e.mobile.noeud,
         el("span", { classe: "doux", texte: "Internet en priorité par" }), e.choixPriorite.noeud, e.etatPriorite),
       carte("ESP32", e.esp, e.trames.noeud, e.crc.noeud),
-      carte("GPS", e.gps, e.fix.noeud, e.reglage.noeud, e.choixGps.noeud, e.etatGps),
+      carte("GPS", e.gps, e.satellites.noeud, e.mesuree.noeud, e.reglage.noeud, e.choixGps.noeud, e.etatGps),
       carte("Forfait 4G", e.reste, e.conteneurBarre, e.detail, e.module.noeud, e.reglages)),
     el("div", { classe: "panneau pile" },
-      el("div", { classe: "ligne" }, el("h2", { texte: "Quand le bateau était en ligne" }), e.choixPeriode.noeud),
-      e.frise, e.bilan, e.etatHistorique,
-      el("div", { classe: "liste-admin historique-presence" }, el("table", {},
-        el("thead", {}, el("tr", {}, ...["État", "Début", "Fin", "Durée", "Réseau"].map((t) => el("th", { texte: t })))),
-        e.lignes))));
+      el("div", { classe: "ligne" }, el("h2", { texte: "Historique" }), e.choixPeriode.noeud),
+      ...e.historiques.flatMap((h) => h.noeuds)));
 }
 
 /* --- dessin de l'etat en direct ----------------------------------------------------------- */
@@ -106,7 +109,7 @@ function creer() {
 function dessiner() {
   const t = maintenant();
   const b = etatBateau(derniers, t);
-  const r = derniers.get("reseau"), s = derniers.get("sim"), g = derniers.get("gps"), etat = derniers.get("etat");
+  const r = derniers.get("reseau"), s = derniers.get("sim"), etat = derniers.get("etat");
   const absent = { texte: "—", classe: "doux" };
   grand(e.liaison, b);
   ecrire(e.contact.valeur, { texte: dernierMs === null ? "—" : "il y a " + duree(t - dernierMs) });
@@ -118,8 +121,10 @@ function dessiner() {
   ecrire(e.crc.valeur, etat ? { texte: String(etat.crc) } : absent);
 
   const hz = cadence.hz(t);
-  grand(e.gps, { texte: texteCadence(hz) });
-  ecrire(e.fix.valeur, !g || !b.enLigne ? absent : g.fix ? { texte: "trouvée", classe: "ok" } : { texte: "recherche…", classe: "attention" });
+  const gps = etatGps(derniers, t, b.enLigne);
+  grand(e.gps, gps);
+  ecrire(e.satellites.valeur, gps.classe ? { texte: texteSatellites(gps.satellites) } : absent);
+  ecrire(e.mesuree.valeur, { texte: hz === null ? "—" : texteCadence(hz).replace(" par seconde", "") });
   const regle = s && s.gps_hz;
   if (regle === demandeHz) demandeHz = null;
   ecrire(e.reglage.valeur, regle ? { texte: String(regle) } : absent);
@@ -136,7 +141,7 @@ function surEvenement(ev) {
   derniers.set(ev.t === "bms" ? "bms" + ev.id : ev.t, ev);
   if (ev.t === "gps") cadence.ajouter(ev);
   if (!SORTES_SERVEUR.has(ev.t) && typeof ev.ts === "number") dernierMs = Math.max(dernierMs ?? 0, ev.ts);
-  if (ev.t === "presence") { dessiner(); chargerHistorique(); }
+  if (ev.t === "presence" || ev.t === "signal_gps") { dessiner(); chargerHistorique(); }
 }
 
 /* --- reglages ----------------------------------------------------------------------------- */
@@ -204,45 +209,61 @@ async function chargerForfait() {
   }
 }
 
-/* --- historique ---------------------------------------------------------------------------- */
+/* --- historiques --------------------------------------------------------------------------- */
 
-async function chargerHistorique() {
-  const g = vie.generation, demandee = periode;
-  e.choixPeriode.montrer(periode);
-  const fin = Math.round(maintenant()), debut = fin - demandee;
-  try {
-    const { periodes } = await api(`/api/presence?debut=${debut}&fin=${fin}`, { signal: vie.signal });
-    if (!vie.actuel(g) || demandee !== periode) return;
-    dessinerHistorique(periodes, debut, fin);
-    dire(e.etatHistorique, periodes.length ? "" : "Rien d'enregistré sur cette période.");
-  } catch (err) {
-    if (err.name === "AbortError" || !vie.actuel(g) || erreurSession(err)) return;
-    dire(e.etatHistorique, "Historique indisponible : " + messageErreur(err), true);
+/* Une barre du temps, son bilan et la liste des periodes. champ : nom de l'etat dans chaque
+ * periode ; etats : etat -> [texte, classe] ; bon : l'etat a compter dans le bilan */
+function creerHistorique({ titre, chemin, champ, etats, bon, bilan, reseau = false }) {
+  const frise = el("div", { classe: "frise", role: "img" }), resume = el("p", { classe: "doux" });
+  const lignes = el("tbody"), etat = el("p", { classe: "etat-commande", role: "status" });
+  const colonnes = ["État", "Début", "Fin", "Durée", ...(reseau ? ["Réseau"] : [])];
+
+  function dessiner(periodes, debut, fin) {
+    vider(frise);
+    vider(lignes);
+    let bonne = 0, connu = 0;
+    for (const p of periodes) {
+      const [texte, classe] = etats[p[champ]];
+      const d = p.fin_ms - p.debut_ms;
+      if (p[champ] !== null) connu += d;
+      if (p[champ] === bon) bonne += d;
+      frise.append(el("span", { classe, title: `${texte} : ${date(p.debut_ms)} → ${date(p.fin_ms)} (${duree(d)})`,
+        style: `left:${((p.debut_ms - debut) / (fin - debut)) * 100}%;width:${(d / (fin - debut)) * 100}%` }));
+    }
+    resume.textContent = connu ? `${bilan} ${duree(bonne)}, soit ${Math.round((bonne / connu) * 100)} % du temps suivi.` : "";
+    frise.setAttribute("aria-label", resume.textContent || "Aucune donnée");
+    periodes.slice(-LIGNES_MAX).reverse().forEach((p, i) => {
+      const [texte, classe] = etats[p[champ]];
+      lignes.append(el("tr", {}, el("td", { classe, texte }), el("td", { texte: date(p.debut_ms) }),
+        el("td", { texte: i === 0 ? "en cours" : date(p.fin_ms) }), el("td", { texte: duree(p.fin_ms - p.debut_ms) }),
+        reseau ? el("td", { texte: (p[champ] === bon && NOMS_LIEN[p.reseau]) || "—" }) : null));
+    });
   }
+
+  return {
+    noeuds: [el("h3", { texte: titre }), frise, resume, etat,
+      el("details", {}, el("summary", { texte: "Voir le détail" }),
+        el("div", { classe: "liste-admin historique-presence" }, el("table", {},
+          el("thead", {}, el("tr", {}, ...colonnes.map((t) => el("th", { texte: t })))), lignes)))],
+    async charger() {
+      const g = vie.generation, demandee = periode;
+      const fin = Math.round(maintenant()), debut = fin - demandee;
+      try {
+        const { periodes } = await api(`${chemin}?debut=${debut}&fin=${fin}`, { signal: vie.signal });
+        if (!vie.actuel(g) || demandee !== periode) return;
+        dessiner(periodes, debut, fin);
+        dire(etat, periodes.length ? "" : "Rien d'enregistré sur cette période.");
+      } catch (err) {
+        if (err.name === "AbortError" || !vie.actuel(g) || erreurSession(err)) return;
+        dire(etat, "Historique indisponible : " + messageErreur(err), true);
+      }
+    },
+  };
 }
 
-function dessinerHistorique(periodes, debut, fin) {
-  vider(e.frise);
-  vider(e.lignes);
-  let enLigne = 0, connu = 0;
-  for (const p of periodes) {
-    const [texte, classe] = ETATS[p.en_ligne];
-    const d = p.fin_ms - p.debut_ms;
-    if (p.en_ligne !== null) connu += d;
-    if (p.en_ligne) enLigne += d;
-    e.frise.append(el("span", { classe, title: `${texte} : ${date(p.debut_ms)} → ${date(p.fin_ms)} (${duree(d)})`,
-      style: `left:${((p.debut_ms - debut) / (fin - debut)) * 100}%;width:${(d / (fin - debut)) * 100}%` }));
-  }
-  const part = connu ? Math.round((enLigne / connu) * 100) : 0;
-  e.bilan.textContent = connu ? "En ligne " + duree(enLigne) + ", soit " + part + " % du temps suivi." : "";
-  e.frise.setAttribute("aria-label", e.bilan.textContent || "Aucune donnée");
-  const recentes = periodes.slice(-LIGNES_MAX).reverse();
-  recentes.forEach((p, i) => {
-    const [texte, classe] = ETATS[p.en_ligne];
-    e.lignes.append(el("tr", {}, el("td", { classe, texte }), el("td", { texte: date(p.debut_ms) }),
-      el("td", { texte: i === 0 ? "en cours" : date(p.fin_ms) }), el("td", { texte: duree(p.fin_ms - p.debut_ms) }),
-      el("td", { texte: (p.en_ligne && NOMS_LIEN[p.reseau]) || "—" })));
-  });
+function chargerHistorique() {
+  e.choixPeriode.montrer(periode);
+  for (const h of e.historiques) h.charger();
 }
 
 /* --- demarrage et arret -------------------------------------------------------------------- */

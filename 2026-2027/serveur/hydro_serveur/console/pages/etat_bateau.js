@@ -4,6 +4,7 @@
  */
 export const NOMS_LIEN = { wifi: "Wi-Fi", "4g": "4G", filaire: "Ethernet", autre: "autre lien" };
 const PERIME_MS = 5000;          // le bateau envoie son etat chaque seconde
+const PERIME_SIM_MS = 15000;
 const FENETRE_GPS_MS = 10000;
 
 export function duree(ms) {
@@ -36,6 +37,19 @@ export function etatEsp(derniers, t, enLigne) {
   if (e.esp) return { texte: "ESP32 connecté", classe: "ok" };
   return e.uart ? { texte: "ESP32 non connecté", classe: "mauvais" }
     : { texte: "ESP32 : port série absent", classe: "mauvais" };
+}
+
+/* sats : satellites captes, meme sans position ; -1 ou absent : inconnu */
+export function etatGps(derniers, t, enLigne) {
+  const s = derniers.get("sim");
+  if (!enLigne || !s || t - s.ts > PERIME_SIM_MS) return { texte: "GPS : inconnu", classe: "", satellites: null };
+  const n = s.sats >= 0 ? s.sats : null;
+  if (s.fix) return { texte: "Signal GPS bon", classe: "ok", satellites: n };
+  if (!s.present || !s.gps) return { texte: "GPS absent", classe: "mauvais", satellites: null };
+  return { texte: "Pas de position GPS", classe: "mauvais", satellites: n };
+}
+export function texteSatellites(n) {
+  return n === null ? "nombre inconnu" : n === 0 ? "aucun" : String(n);
 }
 
 export function etatInternet(r) {

@@ -7,7 +7,7 @@
 import { api, ErreurApi, heureServeur } from "./api.js";
 import { creerCarte } from "./carte.js";
 import { creerCourbes } from "./courbes.js";
-import { CadenceGps, duree, etat4g, etatBateau, etatEsp, etatInternet, NOMS_LIEN, texteCadence } from "./etat_bateau.js";
+import { CadenceGps, duree, etat4g, etatBateau, etatEsp, etatGps, etatInternet, NOMS_LIEN, texteCadence } from "./etat_bateau.js";
 import { SORTES_SERVEUR, suivreDirect } from "./flux_direct.js";
 import { creerInstruments } from "./instruments.js";
 import { Lissage } from "./lissage.js";
@@ -130,9 +130,9 @@ function majBandeau(t) {
     b.classList.toggle("choisi", !!r && b.dataset.priorite === r.priorite);
   }
   pastille("etat-sim", etat4g(derniers.get("sim")));
-  const g = derniers.get("gps"), hz = cadence.hz(t);
-  pastille("etat-gps", hz !== null ? { texte: "GPS " + texteCadence(hz), classe: "ok" }
-    : { texte: g && !g.fix ? "GPS : recherche…" : "GPS : —", classe: g && !g.fix ? "attention" : "" });
+  const gps = etatGps(derniers, t, bateau.enLigne), n = gps.satellites, hz = cadence.hz(t);
+  pastille("etat-gps", { classe: gps.classe, texte: gps.texte + (gps.classe === "ok" ? (hz !== null ? ", " + texteCadence(hz) : "")
+    : n === null ? "" : n === 0 ? ", aucun satellite" : ", " + n + (n > 1 ? " satellites captés" : " satellite capté")) });
 
   if (finAlerte && performance.now() > finAlerte) { $("alerte").hidden = true; finAlerte = 0; }
 }

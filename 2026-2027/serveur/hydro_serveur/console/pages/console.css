@@ -312,7 +312,7 @@ dialog.confirmation { width: min(28rem, calc(100vw - 2rem)); }
 .carte-sante details[open] summary { margin-bottom: 0.5em; }
 .frise { position: relative; height: 1.8em; border-radius: 4px; background: #e6ebf0; overflow: hidden; }
 .frise span { position: absolute; top: 0; bottom: 0; min-width: 1px; }
-.frise .ok { background: var(--ok); } .frise .mauvais { background: var(--mauvais); } .frise .doux { background: #b6c1cc; }
+.frise .ok { background: var(--ok); } .frise .mauvais { background: var(--mauvais); } .frise .clair { opacity: 0.5; } .frise .doux { background: #b6c1cc; }
 .historique-presence { max-height: 22rem; overflow: auto; }
 
 /* --- onglet Ecran --- */

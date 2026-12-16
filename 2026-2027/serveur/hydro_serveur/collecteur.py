@@ -15,7 +15,7 @@ import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
-from . import balises, base, importation, presence, public, sorties
+from . import balises, base, importation, presence, public, signal_gps, sorties
 from .config import Config, ErreurConfig, charger
 from .flux import SILENCE_S, SONDAGE_S, EtatLien, Lien, faut_il_rester
 from .local import Canal, Commandes, adresse_reelle, ouvrir_serveur
@@ -93,6 +93,7 @@ class Collecteur:
         self._tampon_public: list[dict] = []        # evenements publics a ecrire dans public.db
         self._spectateurs: dict[str, int] = {}      # id -> heure du dernier signe
         self._tailles: dict[str, int] = {}          # fichier du dossier d'import -> taille vue
+        self._signal_gps = signal_gps.Suivi()
         self._canal_complet = Canal()
         self._canal_public = Canal()
         self._commandes = Commandes({
@@ -131,8 +132,9 @@ class Collecteur:
         if self._direct_public:
             self._depuis = int(base.reglage(self._connc, "direct_public_depuis"))
         # l'arret du serveur est note, sinon le bateau paraitrait en ligne pendant ce temps
-        if trou := presence.trou(self._connc, self._maintenant()):
-            self._tampon.append((trou, "serveur"))
+        for sorte in ((), (signal_gps.TYPE, signal_gps.CHAMP)):
+            if trou := presence.trou(self._connc, self._maintenant(), *sorte):
+                self._tampon.append((trou, "serveur"))
         c.dossier_import.mkdir(parents=True, exist_ok=True)
         for nom, adresse, groupe, sur_client in (
                 ("complet", c.adresse_complet, c.groupe_complet, self._canal_complet.servir),
@@ -246,6 +248,8 @@ class Collecteur:
 
     def _sur_evenement(self, ev: dict, photo: bool) -> None:
         self._diffuser(ev, None if photo else "direct")
+        if ev.get("t") == "sim" and (signal := self._signal_gps.voir(ev)):
+            self._diffuser(signal, "serveur")
 
     def _sur_etat(self, etat: EtatLien) -> None:
         self._diffuser({"t": "liaison", "ts": self._maintenant(), "connecte": etat.connecte,
@@ -257,6 +261,8 @@ class Collecteur:
         ts = maintenant if etat.en_ligne or etat.contact_ms is None else etat.contact_ms
         self._diffuser({"t": "presence", "ts": ts, "en_ligne": etat.en_ligne,
                         "reseau": etat.reseau}, "serveur")
+        if not etat.en_ligne and (signal := self._signal_gps.couper(ts)):
+            self._diffuser(signal, "serveur")
         journal.info("bateau %s", "en ligne" if etat.en_ligne else "hors ligne")
 
     def _annoncer_direct(self, ts: int, enregistrer: bool = True) -> None:

@@ -7,7 +7,7 @@ import { ErreurApi, lireFlux } from "./api.js";
 const ATTENTE_MIN_MS = 1000, ATTENTE_MAX_MS = 30000;
 
 /* Evenements ecrits par le serveur, et non par le bateau */
-export const SORTES_SERVEUR = new Set(["liaison", "direct", "console", "presence"]);
+export const SORTES_SERVEUR = new Set(["liaison", "direct", "console", "presence", "signal_gps"]);
 
 export function suivreDirect(surEvenement, surEtat) {
   let arrete = false;

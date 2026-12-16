@@ -1,4 +1,4 @@
-"""Le bateau vu de la console : periodes en ligne, forfait 4G, cadence du GPS."""
+"""Le bateau vu de la console : periodes en ligne et avec signal GPS, forfait 4G, cadence du GPS."""
 import asyncio
 import contextlib
 import math
@@ -7,7 +7,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from .. import base, forfait, presence
+from .. import base, forfait, presence, signal_gps
 from ..public import nombre
 from .actions import (
     CorpsInvalide, _corps, _entier, _erreur, _journaliser, _nombre, _vers_bateau)
@@ -29,7 +29,7 @@ async def _lire_complet(request: Request, lecture):
     return await asyncio.to_thread(lire)
 
 
-async def route_presence(request: Request) -> JSONResponse:
+async def _periodes(request: Request, *sorte) -> JSONResponse:
     try:
         debut = int(request.query_params["debut"])
         fin = int(request.query_params["fin"])
@@ -39,8 +39,16 @@ async def route_presence(request: Request) -> JSONResponse:
         return _erreur(400, "periode invalide")
     # rien au-dela de maintenant : la periode en cours s'arrete a l'instant present
     fin = min(fin, request.app.state.maintenant())
-    periodes = await _lire_complet(request, lambda c: presence.periodes(c, debut, fin))
+    periodes = await _lire_complet(request, lambda c: presence.periodes(c, debut, fin, *sorte))
     return JSONResponse({"periodes": periodes or []})
+
+
+async def route_presence(request: Request) -> JSONResponse:
+    return await _periodes(request)
+
+
+async def route_signal_gps(request: Request) -> JSONResponse:
+    return await _periodes(request, signal_gps.TYPE, signal_gps.CHAMP)
 
 
 # --- cadence du GPS ---
@@ -107,6 +115,7 @@ async def regler_forfait(request: Request) -> JSONResponse:
 
 routes = [
     Route("/api/presence", route_presence),
+    Route("/api/signal_gps", route_signal_gps),
     Route("/api/gps", gps, methods=["POST"]),
     Route("/api/forfait", route_forfait),
     Route("/api/forfait", regler_forfait, methods=["POST"]),
