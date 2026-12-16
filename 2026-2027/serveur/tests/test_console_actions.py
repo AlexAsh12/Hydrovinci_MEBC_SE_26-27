@@ -8,7 +8,7 @@ import uvicorn
 
 from hydro_serveur.collecteur import maintenant_ms
 from hydro_serveur.config import charger_console
-from hydro_serveur.console import acces, base_console
+from hydro_serveur.console import acces, actions, base_console
 from hydro_serveur.console.app import creer_app
 from hydro_serveur.local import Commandes, adresse_reelle, ouvrir_serveur
 from hydro_serveur.simulateur import Simulateur
@@ -43,12 +43,14 @@ def _config(tmp_path):
 class FauxCollecteur:
     """De vraies Commandes qui notent chaque requete recue et repondent `reponse`."""
 
-    def __init__(self, reponse=None):
+    def __init__(self, reponse=None, attente=0.0):
         self.recues: list[dict] = []
         self.reponse = {} if reponse is None else reponse
+        self.attente = attente
 
     async def _gerer(self, req):
         self.recues.append(req)
+        await asyncio.sleep(self.attente)
         if self.reponse is Exception:
             raise ValueError("refuse")
         return self.reponse
@@ -137,7 +139,7 @@ def test_message_au_pilote(tmp_path):
                     "Lea", "Rentre au port", "200", None)
                 [j] = _journal(c)
                 assert (j["membre"], j["tailscale"], j["action"]) == ("Lea", TAILSCALE, "message")
-                assert j["detail"] == {"texte": "Rentre au port", "octets": 14}
+                assert j["detail"] == {"texte": "Rentre au port", "octets": 14, "ok": True}
                 r = await c.get("/api/messages")
                 assert [x["texte"] for x in r.json()] == ["Rentre au port"]
     lancer(scenario())
@@ -200,7 +202,7 @@ def test_priorite(tmp_path):
                 assert sim.priorites == ["4g"]
                 [j] = _journal(c)
                 assert (j["action"], j["detail"], j["membre"]) == (
-                    "reseau", {"priorite": "4g"}, "Lea")
+                    "reseau", {"priorite": "4g", "ok": True}, "Lea")
     lancer(scenario())
 
 
@@ -213,7 +215,11 @@ def test_bateau_injoignable(tmp_path):
             assert (m["texte"], m["statut"]) == ("Ralentis", "injoignable") and m["erreur"]
             r = await c.post("/api/reseau", json={"priorite": "wifi"})
             assert r.status_code == 502
-            assert [j["action"] for j in _journal(c)] == ["reseau", "message"]
+            j = _journal(c)
+            assert [x["action"] for x in j] == ["reseau", "message"]
+            # le journal garde l'issue : l'ordre n'est pas passe
+            assert all(x["detail"]["erreur"].startswith("bateau injoignable") for x in j)
+            assert all("ok" not in x["detail"] for x in j)
     lancer(scenario())
 
 
@@ -293,6 +299,8 @@ def test_collecteur_refuse(tmp_path):
             async with console(tmp_path, adresse_commandes=faux.adresse) as c:
                 r = await c.post("/api/sorties/publier", json={"id": 1, "publiee": True})
                 assert r.status_code == 400 and r.json() == {"erreur": "refuse"}
+                [j] = _journal(c)
+                assert j["detail"] == {"id": 1, "publiee": True, "erreur": "refuse"}
     lancer(scenario())
 
 
@@ -303,6 +311,9 @@ def test_collecteur_injoignable(tmp_path):
                       await c.post("/api/direct_public", json={"allume": True})):
                 assert r.status_code == 503
                 assert r.json() == {"erreur": "collecteur injoignable"}
+            [j] = _journal(c)
+            assert (j["action"], j["detail"]) == (
+                "direct_public", {"allume": True, "erreur": "collecteur injoignable"})
     lancer(scenario())
 
 
@@ -323,8 +334,9 @@ def test_ecritures_journalisees(tmp_path):
                     "direct_public", "suivi_permanent", "sortie_publier", "sortie_modifier",
                     "dater", "message", "reseau"]
                 assert all(x["membre"] == "Lea" and x["tailscale"] == TAILSCALE for x in j)
-                assert j[0]["detail"] == {"allume": True}
-                assert j[3]["detail"] == {"id": 1, "nom": "N"}
+                assert j[0]["detail"] == {"allume": True, "ok": True}
+                assert j[3]["detail"] == {"id": 1, "nom": "N", "ok": True}
+                assert all(x["detail"]["ok"] is True for x in j)
     lancer(scenario())
 
 
@@ -338,4 +350,25 @@ def test_session_et_origine_exigees(tmp_path):
                     "Host": "localhost", "Authorization": f"Bearer {c.jeton}",
                     "Origin": "http://autre.exemple"})
                 assert r.status_code == 403
+    lancer(scenario())
+
+
+def test_commandes_longues(tmp_path, monkeypatch):
+    """dater relit l'archive, publier et modifier une sortie recalculent public.db : ces
+    commandes ont le delai d'un import, les autres le delai court."""
+    monkeypatch.setattr(actions, "DELAI_S", 0.2)
+    monkeypatch.setattr(actions, "DELAI_IMPORT_S", 5.0)
+
+    async def scenario():
+        async with FauxCollecteur(attente=0.5) as faux:
+            async with console(tmp_path, adresse_commandes=faux.adresse) as c:
+                for chemin, corps in [
+                        ("/api/fichiers/dater", {"fichier": 7, "debut_ms": 99}),
+                        ("/api/sorties/publier", {"id": 3, "publiee": True}),
+                        ("/api/sorties/modifier", {"id": 3, "nom": "Essai"})]:
+                    r = await c.post(chemin, json=corps)
+                    assert r.status_code == 200, (chemin, r.text)
+                r = await c.post("/api/direct_public", json={"allume": True})
+                assert r.status_code == 503
+                assert (await c.get("/api/etat")).status_code == 503
     lancer(scenario())

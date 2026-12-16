@@ -1,7 +1,8 @@
 """Actions de la console : commandes du collecteur et ordres au bateau.
 
 Seule la console ecrit vers le bateau (`POST /message`, `POST /reseau`). Chaque POST
-valide va au journal avec le membre et son identite Tailscale."""
+valide va au journal, une fois la reponse connue, avec le membre, son identite Tailscale
+et l'issue : "ok": true, ou "erreur"."""
 import asyncio
 import json
 import time
@@ -16,6 +17,7 @@ from .acces import _tailscale
 from .base_console import journaliser
 
 DELAI_S = 5.0
+DELAI_IMPORT_S = 300.0     # importer un gros fichier, relire l'archive, refaire public.db
 MAX_MESSAGE_OCTETS = 300
 PRIORITES = ("wifi", "4g")
 
@@ -62,16 +64,20 @@ def _texte(corps: dict, cle: str, *, requis: bool = True) -> str | None:
     return valeur
 
 
-def _journaliser(request: Request, action: str, detail: dict) -> None:
+def _journaliser(request: Request, action: str, detail: dict, erreur: str | None) -> None:
+    """Journalise l'action et son issue (apres la reponse)."""
     membre = request.state.membre
-    journaliser(request.app.state.console_db, membre["nom"], _tailscale(request), action, detail)
+    issue = {"erreur": erreur} if erreur else {"ok": True}
+    journaliser(request.app.state.console_db, membre["nom"], _tailscale(request), action,
+                {**detail, **issue})
 
 
-async def commande(request: Request, requete: dict, delai: float = DELAI_S) -> JSONResponse:
-    """Envoie une commande au collecteur et relaie sa reponse."""
+async def commande(request: Request, requete: dict, delai: float | None = None) -> JSONResponse:
+    """Envoie une commande au collecteur et relaie sa reponse ; delai : DELAI_S par defaut."""
     try:
         reponse = await asyncio.wait_for(
-            envoyer(request.app.state.cfg.adresse_commandes, requete), delai)
+            envoyer(request.app.state.cfg.adresse_commandes, requete),
+            DELAI_S if delai is None else delai)
     except (OSError, ValueError, asyncio.TimeoutError):
         return _erreur(503, "collecteur injoignable")
     if not isinstance(reponse, dict) or reponse.get("ok") is not True:
@@ -86,15 +92,21 @@ def _lecture(cmd: str):
     return route
 
 
-def _ecriture(cmd: str, action: str, champs):
-    """Route POST : `champs` valide le corps et rend les champs a relayer (liste blanche)."""
+def _ecriture(cmd: str, action: str, champs, *, longue: bool = False):
+    """Route POST : `champs` valide le corps et rend les champs a relayer (liste blanche).
+    longue : commande qui relit l'archive ou refait public.db, delai d'un import."""
     async def route(request: Request) -> JSONResponse:
         try:
             champs_valides = champs(await _corps(request))
         except CorpsInvalide as e:
             return _erreur(400, str(e))
-        _journaliser(request, action, champs_valides)
-        return await commande(request, {"cmd": cmd, **champs_valides})
+        reponse = await commande(request, {"cmd": cmd, **champs_valides},
+                                 DELAI_IMPORT_S if longue else DELAI_S)
+        erreur = None
+        if reponse.status_code != 200:
+            erreur = json.loads(reponse.body).get("erreur") or f"erreur {reponse.status_code}"
+        _journaliser(request, action, champs_valides, erreur)
+        return reponse
     return route
 
 
@@ -147,8 +159,8 @@ async def message(request: Request) -> JSONResponse:
     if octets > MAX_MESSAGE_OCTETS:
         return _erreur(400, f"message trop long ({octets} octets, {MAX_MESSAGE_OCTETS} au plus)")
     membre = request.state.membre["nom"]
-    _journaliser(request, "message", {"texte": texte, "octets": octets})
     statut, erreur, code = await _vers_bateau(request, "/message", texte)
+    _journaliser(request, "message", {"texte": texte, "octets": octets}, erreur)
     conn = request.app.state.console_db
     with conn:
         conn.execute(
@@ -166,8 +178,8 @@ async def reseau(request: Request) -> JSONResponse:
         return _erreur(400, str(e))
     if priorite not in PRIORITES:
         return _erreur(400, "priorite : wifi ou 4g")
-    _journaliser(request, "reseau", {"priorite": priorite})
     statut, erreur, code = await _vers_bateau(request, "/reseau", priorite)
+    _journaliser(request, "reseau", {"priorite": priorite}, erreur)
     if erreur:
         return JSONResponse({"erreur": erreur, "statut": statut}, status_code=code)
     return JSONResponse({"statut": int(statut)})
@@ -191,11 +203,14 @@ routes = [
           _ecriture("suivi_permanent", "suivi_permanent", _champs_allume), methods=["POST"]),
     Route("/api/sorties", _lecture("sorties")),
     Route("/api/sorties/publier",
-          _ecriture("sortie_publier", "sortie_publier", _champs_publier), methods=["POST"]),
+          _ecriture("sortie_publier", "sortie_publier", _champs_publier, longue=True),
+          methods=["POST"]),
     Route("/api/sorties/modifier",
-          _ecriture("sortie_modifier", "sortie_modifier", _champs_modifier), methods=["POST"]),
+          _ecriture("sortie_modifier", "sortie_modifier", _champs_modifier, longue=True),
+          methods=["POST"]),
     Route("/api/fichiers", _lecture("fichiers")),
-    Route("/api/fichiers/dater", _ecriture("dater", "dater", _champs_dater), methods=["POST"]),
+    Route("/api/fichiers/dater", _ecriture("dater", "dater", _champs_dater, longue=True),
+          methods=["POST"]),
     Route("/api/message", message, methods=["POST"]),
     Route("/api/reseau", reseau, methods=["POST"]),
     Route("/api/messages", messages),

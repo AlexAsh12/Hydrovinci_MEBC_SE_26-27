@@ -20,7 +20,6 @@ from .base_console import journaliser
 
 LIMITE_OCTETS = 500 * 1024 * 1024
 PAS_VERIF_OCTETS = 8 * 1024 * 1024    # la place libre est revue tous les ~8 Mo ecrits
-DELAI_IMPORT_S = 300.0                # importer un gros fichier prend du temps
 
 
 def _journal(request: Request, nom: str, taille: int, **resultat) -> None:
@@ -110,7 +109,7 @@ async def importer(request: Request) -> JSONResponse:
         if not fini:
             f.close()
             part.unlink(missing_ok=True)
-    reponse = await actions.commande(request, {"cmd": "importer"}, DELAI_IMPORT_S)
+    reponse = await actions.commande(request, {"cmd": "importer"}, actions.DELAI_IMPORT_S)
     if reponse.status_code == 503:   # le fichier reste dans import/ : prochain passage du collecteur
         _journal(request, nom, total, erreur="collecteur injoignable")
         return JSONResponse({"statut": "en attente", "erreur": "collecteur injoignable"},
