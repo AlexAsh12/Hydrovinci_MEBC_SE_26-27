@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Vérification de houle.js</title>
+<style>
+  body { font: 15px/1.4 system-ui, sans-serif; margin: 2em; }
+  #resultat { font-size: 2em; font-weight: 700; }
+  li { font-family: ui-monospace, monospace; }
+</style>
+</head>
+<body>
+<h1>Vérification de houle.js</h1>
+<p id="resultat">…</p>
+<ul id="ecarts"></ul>
+<script type="module">
+  import { Suivi, penteMer } from "../houle.js";
+
+  const ecarts = [];
+  let n = 0;
+  function proche(nom, obtenu, attendu, tolerance) {
+    n++;
+    if (!(Math.abs(obtenu - attendu) <= tolerance)) ecarts.push(`${nom} : obtenu ${obtenu}, attendu ${attendu} ± ${tolerance}`);
+  }
+  const tan = (d) => Math.tan((d * Math.PI) / 180);
+  const PAS = 1 / 60;
+
+  // tangage regulier de 3 degres autour d'une assiette de 4, mesure cinq fois par seconde
+  function tanguer(s, w, secondes) {
+    const mesure = (t) => 4 + 3 * Math.sin(w * t);
+    let t = 0;
+    for (; t < secondes; t += PAS) {
+      const t0 = Math.floor(t * 5) / 5, f = (t - t0) * 5;
+      s.avancer(mesure(t0) * (1 - f) + mesure(t0 + 0.2) * f, PAS);
+    }
+    return t - PAS;
+  }
+  for (const w of [1.5, 2.6, 4]) {
+    const s = new Suivi(), t = tanguer(s, w, 40);
+    proche(`w = ${w} : pente sous le bateau`, s.s, tan(3) * Math.sin(w * t), 0.12 * tan(3));
+    proche(`w = ${w} : pulsation retrouvee`, s.pulsation, w, 0.2 * w);
+    // s et q en quadrature et de meme taille : une vague qui defile, pas une eau qui bascule
+    let min = Infinity, max = 0;
+    for (let k = 0; k < 400; k++) {
+      s.avancer(4 + 3 * Math.sin(w * (t + (k + 1) * PAS)), PAS);
+      const a = Math.hypot(s.s, s.q);
+      min = Math.min(min, a); max = Math.max(max, a);
+    }
+    proche(`w = ${w} : hauteur constante de la vague`, min / max, 1, 0.4);
+  }
+
+  const cabre = new Suivi();
+  for (let t = 0; t < 60; t += PAS) cabre.avancer(6, PAS);
+  proche("bateau cabre sans bouger : pas de vague", Math.hypot(cabre.s, cabre.q), 0, 1e-3);
+  proche("et une mer presque plate", penteMer(cabre.agitation), 0.022, 1e-3);
+
+  const fou = new Suivi();
+  fou.avancer(0, PAS);
+  for (let k = 0; k < 200; k++) {
+    fou.avancer(k % 2 ? 80 : -80, PAS);
+    proche("valeurs folles bornees", Math.max(Math.abs(fou.s), Math.abs(fou.q)), 0, 0.26);
+  }
+  proche("mer bornee", penteMer(fou.agitation), 0.085, 1e-9);
+
+  const perdu = new Suivi();
+  tanguer(perdu, 2.6, 10);
+  for (let t = 0; t < 8; t += PAS) perdu.avancer(null, PAS);
+  proche("mesures perdues : la vague retombe", Math.hypot(perdu.s, perdu.q), 0, 1e-3);
+  perdu.avancer(3, PAS);
+  proche("et repart sans saut", Math.abs(perdu.s), 0, 1e-3);
+  tanguer(perdu, 2.6, 10);
+  perdu.avancer(9, 5);
+  proche("trou de cinq secondes : repart de zero", perdu.s, 0, 1e-9);
+
+  document.getElementById("resultat").textContent = ecarts.length ? `${ecarts.length} écart(s)` : "tout est bon";
+  for (const e of ecarts) document.getElementById("ecarts").append(Object.assign(document.createElement("li"), { textContent: e }));
+  document.title = `${n - ecarts.length} / ${n}`;
+</script>
+</body>
+</html>

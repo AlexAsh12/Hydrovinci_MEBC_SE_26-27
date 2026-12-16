@@ -5,7 +5,7 @@
 <!-- Page de verification, sans donnees : place le bateau ou on veut, avec l'attitude voulue.
      Sert a controler un nouveau modele (sens de l'avant, echelle, ligne de flottaison).
      Reglages par l'adresse : verif/vue3d.html?lieu=come&cap=90&roulis=10&tangage=5&zoom=21
-     &balises=1 : ajoute des balises devant le bateau -->
+     &houle=1 : fait avancer et tanguer le bateau ; &balises=1 : ajoute des balises devant le bateau -->
 <link rel="stylesheet" href="../lib/maplibre-gl.css">
 <link rel="stylesheet" href="../console.css">
 <style>
@@ -46,6 +46,16 @@
     const [lat, lon] = LIEUX[formulaire.lieu.value];
     carte.balises(Object.keys(COULEURS_BALISE).map((couleur, i) => ({ nom: "Balise " + couleur, couleur,
       lat: lat + 0.0001, lon: lon + (i - 2.5) * 0.00012 })));
+  }
+  if (demande.has("houle")) {            // tangage de 3 degres autour d'une assiette de 2
+    const [lat, lon] = LIEUX[formulaire.lieu.value], cap = +formulaire.cap.value, a = (cap * Math.PI) / 180;
+    const tanguer = (ms) => {
+      const t = ms / 1000, m = 4 * t / 111320;
+      carte.bateau({ lat: lat + m * Math.cos(a), lon: lon + m * Math.sin(a) / Math.cos((lat * Math.PI) / 180) },
+        { cap, roulis: 3 * Math.sin(t * 0.9), tangage: 2 + 3 * demande.get("houle") * Math.sin(t * 2.6) });
+      requestAnimationFrame(tanguer);
+    };
+    requestAnimationFrame(tanguer);
   }
   formulaire.addEventListener("input", maj);
   maj();

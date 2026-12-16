@@ -22,7 +22,8 @@
  * 2D : vue de dessus, legere ; rien de la 3D n'est charge (ni three.js, ni modele, ni relief).
  * 3D : vue inclinee, relief, batiments en volume, bateau 3D (bateau3d.js). La camera reste
  * derriere le bateau ; la tourner a la main la libere, "Centrer" la remet derriere. Si la 3D
- * ne demarre pas, retour en 2D avec un message.
+ * ne demarre pas, retour en 2D avec un message. Vagues decoratives de pres (eau3d.js), avec
+ * un bouton pour les couper ; ce choix vaut pour toutes les cartes du navigateur.
  * Donnees, servies tuile par tuile par le programme lui-meme (hydro_serveur/cartes.py) :
  * <donnees>/carte/fond.pmtiles et relief.pmtiles (3D). Sans eux : un fond uni ou plat, le bateau
  * et sa trace. Aucune requete vers l'exterieur.
@@ -99,6 +100,18 @@ function garderChoix(cle, mode) {
   try { if (cle) localStorage.setItem(cle, mode); } catch { /* idem */ }
 }
 
+const CLE_VAGUES = "vagues";
+function lireVagues() {
+  try {
+    const v = localStorage.getItem(CLE_VAGUES);
+    if (v) return v === "oui";
+  } catch { /* stockage refuse */ }
+  return !matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+function garderVagues(oui) {
+  try { localStorage.setItem(CLE_VAGUES, oui ? "oui" : "non"); } catch { /* idem */ }
+}
+
 /* Style : un fond, puis les couches Protomaps (leur fond a elles est remplace par le notre) */
 async function creerStyle() {
   const origine = location.origin;
@@ -149,10 +162,10 @@ function geojsonBalises(liste) {
   return [point, rond].map((features) => ({ type: "FeatureCollection", features }));
 }
 
-/* Boutons de la carte : "Centrer" (remet la carte sur le bateau et la fait suivre) et le
- * passage 2D / 3D */
+/* Boutons de la carte : "Centrer" (remet la carte sur le bateau et la fait suivre) , le
+ * passage 2D / 3D et, en 3D, les vagues */
 class Commandes {
-  constructor(surCentrer, surMode) {
+  constructor(surCentrer, surMode, surVagues) {
     const bouton = (texte, titre, surClic) => {
       const b = document.createElement("button");
       b.type = "button";
@@ -164,11 +177,13 @@ class Commandes {
     };
     this.centrer = bouton("Centrer", "Centrer la carte sur le bateau et le suivre", surCentrer);
     this.mode = bouton("3D", "", surMode);
+    this.eau = bouton("Vagues", "Vagues décoratives, dessinées d'après le tangage et le roulis mesurés", surVagues);
+    this.eau.hidden = true;
   }
   onAdd() {
     this.div = document.createElement("div");
     this.div.className = "maplibregl-ctrl maplibregl-ctrl-group";
-    this.div.append(this.centrer, this.mode);
+    this.div.append(this.centrer, this.mode, this.eau);
     return this.div;
   }
   onRemove() { this.div.remove(); }
@@ -176,7 +191,9 @@ class Commandes {
     this.mode.textContent = enCours ? "3D…" : mode === "3d" ? "2D" : "3D";
     this.mode.disabled = enCours;
     this.mode.title = mode === "3d" ? "Vue de dessus, plus légère pour l'appareil" : "Vue en 3D";
+    this.eau.hidden = mode !== "3d" || enCours;
   }
+  vagues(oui) { this.eau.setAttribute("aria-pressed", String(oui)); }
 }
 
 export function creerCarte(conteneur, { defaut = "2d", cle = null, surMode = null, surPointer = null } = {}) {
@@ -219,7 +236,19 @@ export function creerCarte(conteneur, { defaut = "2d", cle = null, surMode = nul
     const voulu = mode === "3d" ? "2d" : "3d";
     garderChoix(cle, voulu);
     changerMode(voulu);
+  }, () => {
+    vagues = !vagues;
+    garderVagues(vagues);
+    commandes.vagues(vagues);
+    bateau3d?.vagues(vagues, vagues);
   });
+  let vagues = lireVagues();
+  commandes.vagues(vagues);
+  function surLenteur() {
+    vagues = false;                // pas retenu : le prochain passage reessaie
+    commandes.vagues(false);
+    messageCarte("Vagues coupées pour garder une carte fluide sur cet appareil.", DUREE_MESSAGE_MS);
+  }
 
   function messageCarte(texte, duree = 0) {
     const m = document.createElement("div");
@@ -303,7 +332,7 @@ export function creerCarte(conteneur, { defaut = "2d", cle = null, surMode = nul
 
   /* three.js et le modele : longs a venir, demandes des que la 3D est voulue */
   function chargerBateau3d() {
-    chargement3d ??= import("./bateau3d.js").then((m) => m.creerBateau3d());
+    chargement3d ??= import("./bateau3d.js").then((m) => m.creerBateau3d({ couleurEau: COULEURS_3D.water, surLenteur }));
     chargement3d.catch(() => { chargement3d = null; });
     return chargement3d;
   }
@@ -404,7 +433,7 @@ export function creerCarte(conteneur, { defaut = "2d", cle = null, surMode = nul
   }
 
   function reprendre() {
-    if (bateau3d && !carte.getLayer("bateau-3d")) carte.addLayer(bateau3d.couche);
+    if (bateau3d) ajouterBateau3d(bateau3d);
     prete = true;
     traceAJour = completeAJour = parcoursAJour = false;
     if (decor) regler(mode === "3d", false);
@@ -469,11 +498,18 @@ export function creerCarte(conteneur, { defaut = "2d", cle = null, surMode = nul
     degage = { centre: ici, actif: proches };
   }
 
+  /* Sous les noms des balises : l'eau animee les voilerait */
+  function ajouterBateau3d(b) {
+    if (carte.getLayer("bateau-3d")) return;
+    carte.addLayer(b.couche, carte.getLayer("balises-noms") ? "balises-noms" : undefined);
+  }
+
   async function poserBateau3d() {
     const nouveau = await chargerBateau3d();
     if (!prete) throw new Error("contexte WebGL perdu");
-    carte.addLayer(nouveau.couche);
+    ajouterBateau3d(nouveau);
     nouveau.perdu(perdu);
+    nouveau.vagues(vagues);
     bateau3d = nouveau;
     montrerBateau();
   }
