@@ -1,5 +1,6 @@
 """Application Starlette de la console d'equipe."""
 import asyncio
+import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Callable
@@ -30,6 +31,8 @@ TYPES = {
     ".md": "text/plain; charset=utf-8",
 }
 SANS_CACHE = {".html", ".js", ".mjs", ".css"}   # une mise a jour se voit tout de suite
+
+journal = logging.getLogger(__name__)
 
 
 def _entetes_page(chemin: Path, response: Response) -> Response:
@@ -69,6 +72,19 @@ async def carte(request: Request) -> FileResponse | Response:
     return FileResponse(chemin, media_type="application/octet-stream")
 
 
+def _fin_du_direct(app: Starlette, tache: asyncio.Task) -> None:
+    """La tache du direct ne finit que par annulation (arret). Toute autre fin est une
+    panne : on la trace et on arrete le serveur (app.state.arreter_sur_panne, pose par
+    __main__), pour que systemd relance la console au lieu de garder un direct mort."""
+    if tache.cancelled():
+        return
+    erreur = tache.exception()
+    journal.error("direct : tache de fond arretee, arret de la console", exc_info=erreur)
+    arreter = getattr(app.state, "arreter_sur_panne", None)
+    if arreter is not None:
+        arreter()
+
+
 def creer_app(cfg: Config, cfgc: ConfigConsole, *,
               maintenant: Callable[[], int] = maintenant_ms,
               demarrer_direct: bool = True) -> Starlette:
@@ -84,6 +100,8 @@ def creer_app(cfg: Config, cfgc: ConfigConsole, *,
         direct = Direct(cfg.adresse_complet, cfg.adresse_commandes)
         app.state.direct = direct
         tache = asyncio.create_task(direct.tourner()) if demarrer_direct else None
+        if tache is not None:
+            tache.add_done_callback(lambda t: _fin_du_direct(app, t))
         try:
             yield
         finally:

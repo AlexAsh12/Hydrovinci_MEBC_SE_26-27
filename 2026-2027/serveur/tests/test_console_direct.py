@@ -2,6 +2,7 @@ import asyncio
 import contextlib
 import dataclasses
 import json
+import logging
 import signal
 import time
 from contextlib import asynccontextmanager
@@ -142,7 +143,7 @@ def test_battement_et_deconnexion(tmp_path, monkeypatch):
     lancer(scenario())
 
 
-def test_arret_avec_un_direct_ouvert(tmp_path):
+def test_arret_avec_un_direct_ouvert(tmp_path, caplog):
     """Serveur construit comme en production : l'arret ne reste pas bloque par un flux ouvert."""
     async def scenario():
         async with FauxCollecteur() as faux:
@@ -168,7 +169,28 @@ def test_arret_avec_un_direct_ouvert(tmp_path):
                     await asyncio.wait_for(tache, 5)
                     assert time.monotonic() - debut < 2.5  # bien avant le delai de 3 s
                     assert [l async for l in r.aiter_lines()] in ([], [""])
+            assert not serveur.echec   # l'annulation du direct a l'arret n'est pas une panne
     lancer(scenario())
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+
+
+def test_panne_du_direct_arrete_la_console(tmp_path, monkeypatch, caplog):
+    """Une erreur imprevue dans la tache du direct : trace au journal et arret du serveur
+    (systemd le relance), au lieu d'un direct mort dans un processus vivant."""
+    async def panne(self):
+        await asyncio.sleep(0.2)
+        raise RuntimeError("panne imprevue")
+    monkeypatch.setattr(Direct, "tourner", panne)
+
+    async def scenario():
+        cfg, cfgc = _config(tmp_path)
+        serveur = creer_serveur(creer_app(cfg, cfgc), dataclasses.replace(cfgc, port=0))
+        serveur.capture_signals = contextlib.nullcontext
+        await asyncio.wait_for(serveur.serve(), 5)
+        assert serveur.echec
+    lancer(scenario())
+    [erreur] = [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert erreur.exc_info and "panne imprevue" in str(erreur.exc_info[1])
 
 
 def test_spectateur_tant_qu_abonne(monkeypatch):
