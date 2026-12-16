@@ -13,6 +13,8 @@ const $ = (id) => document.getElementById(id);
 
 const MESSAGE_MAX_OCTETS = 300;
 const PERIODE_ETAT_MS = 30000;      // relecture de /api/etat (Suivi permanent, liaison)
+                                    // R20 : seulement page visible ; le flux, lui, ne
+                                    // prolonge pas la session (onglet oublie : fin en 1 h)
 const PERIODE_HORLOGE_MS = 1000;    // age du dernier evenement, glissement des courbes
 const ATTENTE_MIN_MS = 1000, ATTENTE_MAX_MS = 30000;
 const TRACE_MAX = 4000;             // au-dela, la moitie ancienne est decimee
@@ -35,6 +37,7 @@ const derniers = new Map();
 let generation = 0;      // chaque demarrage incremente : les boucles d'avant s'arretent
 let controle = null;
 let minuteries = [];
+let surVisibilite = null;
 let image = 0;
 const sale = { instruments: false, carte: false, trace: false, courbes: false, bandeau: false };
 
@@ -417,9 +420,12 @@ export function demarrerDirect() {
   chargerMessagesPrets();
   suivreFlux(gen);
   minuteries = [
-    setInterval(lireEtat, PERIODE_ETAT_MS),
+    setInterval(() => { if (!document.hidden) lireEtat(); }, PERIODE_ETAT_MS),
     setInterval(() => planifier("bandeau", "courbes", "instruments"), PERIODE_HORLOGE_MS),
   ];
+  // retour sur l'onglet : relecture tout de suite ; un 401 ramene a la connexion
+  surVisibilite = () => { if (!document.hidden) lireEtat(); };
+  document.addEventListener("visibilitychange", surVisibilite);
 }
 
 export function arreterDirect() {
@@ -430,4 +436,6 @@ export function arreterDirect() {
   controle = null;
   minuteries.forEach(clearInterval);
   minuteries = [];
+  if (surVisibilite) document.removeEventListener("visibilitychange", surVisibilite);
+  surVisibilite = null;
 }

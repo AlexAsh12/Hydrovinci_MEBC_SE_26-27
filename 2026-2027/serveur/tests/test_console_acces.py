@@ -539,3 +539,22 @@ def test_session_vu_ecrit_au_plus_une_fois_par_minute(tmp_path):
         assert acces.session(conn, jeton, t + 61_000 + INACTIVITE_MS) is None
     finally:
         conn.close()
+
+
+def test_session_relue_sans_prolonger(tmp_path):
+    """prolonger=False (flux du direct) : rien n'est ecrit, ni vu_ms, ni la suppression
+    d'une session perimee."""
+    conn = base_console.ouvrir(tmp_path / "console.db")
+    try:
+        t = 1_800_000_000_000
+        jeton = acces.ouvrir_session(conn, acces.creer_membre(conn, "Alice", t), t)
+        h = acces._hacher(jeton)
+        ecritures = conn.total_changes
+        assert acces.session_hachee(conn, h, t + 30 * 60_000, prolonger=False) == {
+            "membre_id": 1, "nom": "Alice"}
+        assert acces.session_hachee(conn, h, t + INACTIVITE_MS, prolonger=False) is None
+        assert conn.total_changes == ecritures
+        assert acces.session(conn, jeton, t + 30 * 60_000) is not None     # prolonge
+        assert conn.total_changes == ecritures + 1
+    finally:
+        conn.close()

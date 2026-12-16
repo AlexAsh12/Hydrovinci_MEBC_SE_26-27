@@ -315,6 +315,116 @@ def test_memoire_stable():
     lancer(scenario(), 15)
 
 
+# --- I1 : un flux ouvert revoit sa session --------------------------------------------
+
+class Horloge:
+    def __init__(self):
+        self.t = maintenant_ms()
+
+    def __call__(self) -> int:
+        return self.t
+
+
+def _vu_ms(app, jeton):
+    return app.state.console_db.execute(
+        "SELECT vu_ms FROM sessions WHERE jeton_hache = ?", (acces._hacher(jeton),)).fetchone()
+
+
+async def _fin_du_flux(lignes, delai=3.0):
+    """Lit le flux jusqu'a sa fin (le serveur l'a termine)."""
+    async def tout():
+        async for _ in lignes:
+            pass
+    await asyncio.wait_for(tout(), delai)
+
+
+def test_flux_termine_quand_la_session_expire(tmp_path, monkeypatch):
+    """Le flux revoit la session a chaque battement, meme quand les evenements ne cessent
+    pas : une session perimee (ici par inactivite) le termine."""
+    monkeypatch.setattr(mod_direct, "BATTEMENT_S", 0.1)
+    horloge = Horloge()
+
+    async def scenario():
+        async with FauxCollecteur() as faux:
+            async with serveur_http(tmp_path, faux, horloge) as (app, url, jeton):
+                await attendre(lambda: app.state.direct.collecteur)
+                async with httpx.AsyncClient(timeout=3) as c:
+                    async with c.stream("GET", url + "/api/direct", headers=_entetes(jeton)) as r:
+                        assert r.status_code == 200
+                        await attendre(lambda: app.state.direct.abonnes == 1)
+                        lignes = r.aiter_lines()
+
+                        async def publier():
+                            for i in range(10_000):
+                                faux.canal.publier({"t": "imu", "v": i})
+                                await asyncio.sleep(0.01)
+                        flot = asyncio.create_task(publier())
+                        try:
+                            assert (await _evenement(lignes))["t"] == "imu"
+                            await asyncio.sleep(0.3)               # plusieurs battements : rien
+                            assert app.state.direct.abonnes == 1
+                            horloge.t += acces.INACTIVITE_MS
+                            await _fin_du_flux(lignes)
+                        finally:
+                            flot.cancel()
+                            await asyncio.gather(flot, return_exceptions=True)
+                await attendre(lambda: app.state.direct.abonnes == 0)
+                async with httpx.AsyncClient(timeout=3) as c:
+                    r = await c.get(url + "/api/direct", headers=_entetes(jeton))
+                    assert r.status_code == 401
+    lancer(scenario())
+
+
+def test_flux_n_est_pas_une_activite(tmp_path, monkeypatch):
+    """R20 : ni l'ouverture du flux ni ses battements ne prolongent la session."""
+    monkeypatch.setattr(mod_direct, "BATTEMENT_S", 0.05)
+    horloge = Horloge()
+
+    async def scenario():
+        async with FauxCollecteur() as faux:
+            async with serveur_http(tmp_path, faux, horloge) as (app, url, jeton):
+                vu = _vu_ms(app, jeton)[0]
+                horloge.t += 10 * 60_000                       # 10 min plus tard
+                async with httpx.AsyncClient(timeout=3) as c:
+                    async with c.stream("GET", url + "/api/direct", headers=_entetes(jeton)) as r:
+                        assert r.status_code == 200
+                        await attendre(lambda: app.state.direct.abonnes == 1)
+                        for _ in range(3):
+                            horloge.t += 10 * 60_000
+                            await asyncio.sleep(0.2)           # des battements
+                        assert _vu_ms(app, jeton)[0] == vu
+                        assert app.state.direct.abonnes == 1   # 40 min : encore valable
+                    # une requete ordinaire, elle, est une activite
+                    assert (await c.get(url + "/api/champs", headers=_entetes(jeton))).status_code == 200
+                    assert _vu_ms(app, jeton)[0] == horloge.t
+    lancer(scenario())
+
+
+def test_retrait_coupe_les_flux_du_membre(tmp_path):
+    """Retirer un membre termine tout de suite ses flux (sans attendre un battement) ;
+    ceux des autres continuent."""
+    async def scenario():
+        async with FauxCollecteur() as faux:
+            async with serveur_http(tmp_path, faux) as (app, url, jeton):
+                conn = app.state.console_db
+                admin = acces.ouvrir_session(conn, acces.creer_membre(conn, "Admin", maintenant_ms()),
+                                             maintenant_ms())
+                async with httpx.AsyncClient(timeout=3) as c:
+                    async with c.stream("GET", url + "/api/direct", headers=_entetes(jeton)) as r1, \
+                            c.stream("GET", url + "/api/direct", headers=_entetes(admin)) as r2:
+                        await attendre(lambda: app.state.direct.abonnes == 2)
+                        membre_id = conn.execute(
+                            "SELECT id FROM membres WHERE nom = 'Test'").fetchone()[0]
+                        r = await c.post(url + "/api/membres/retirer", json={"id": membre_id},
+                                         headers={**_entetes(admin), "Origin": ORIGINE})
+                        assert r.status_code == 200
+                        await _fin_du_flux(r1.aiter_lines(), 1.0)   # bien avant les 15 s
+                        assert app.state.direct.abonnes == 1
+                        faux.canal.publier({"t": "imu", "v": 1})
+                        assert await _evenement(r2.aiter_lines()) == {"t": "imu", "v": 1}
+    lancer(scenario())
+
+
 # --- aides pour les essais par HTTP (serveur uvicorn reel) ---
 
 def _config(tmp_path):
@@ -338,15 +448,15 @@ async def _evenement(lignes) -> dict:
 
 
 @asynccontextmanager
-async def serveur_http(tmp_path, faux):
+async def serveur_http(tmp_path, faux, maintenant=maintenant_ms):
     cfg, cfgc = _config(tmp_path)
     cfg = dataclasses.replace(
         cfg, adresse_complet=faux.adresse_complet, adresse_commandes=faux.adresse_commandes)
     conn = base_console.ouvrir(cfgc.dossier_console / "console.db")
-    jeton = acces.ouvrir_session(conn, acces.creer_membre(conn, "Test", maintenant_ms()),
-                                 maintenant_ms())
+    jeton = acces.ouvrir_session(conn, acces.creer_membre(conn, "Test", maintenant()),
+                                 maintenant())
     conn.close()
-    app = creer_app(cfg, cfgc)
+    app = creer_app(cfg, cfgc, maintenant=maintenant)
     serveur = uvicorn.Server(uvicorn.Config(
         app, host="127.0.0.1", port=0, lifespan="on", log_level="warning",
         timeout_graceful_shutdown=2))

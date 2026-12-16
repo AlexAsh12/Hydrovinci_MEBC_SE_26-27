@@ -47,6 +47,8 @@ SANS_SESSION = frozenset({
     "/api/acces/inscription/debut", "/api/acces/inscription/fin",
     "/api/acces/connexion/debut", "/api/acces/connexion/fin",
 })
+# R20 : suivre le direct n'est pas une activite (un onglet oublie expire en 1 h)
+SANS_PROLONGER = frozenset({"/api/direct"})
 # Ce qu'une reponse WebAuthn malformee ou fausse peut lever
 _REFUS = (WebAuthnException, ValueError, TypeError, KeyError)
 
@@ -116,9 +118,16 @@ def ouvrir_session(conn: sqlite3.Connection, membre_id: int, maintenant: int) ->
     return jeton
 
 
-def session(conn: sqlite3.Connection, jeton: str, maintenant: int) -> dict | None:
+def session(conn: sqlite3.Connection, jeton: str, maintenant: int, *,
+            prolonger: bool = True) -> dict | None:
     """{"membre_id", "nom"} si le jeton ouvre une session valable (et la prolonge), sinon None."""
-    h = _hacher(jeton)
+    return session_hachee(conn, _hacher(jeton), maintenant, prolonger=prolonger)
+
+
+def session_hachee(conn: sqlite3.Connection, h: str, maintenant: int, *,
+                   prolonger: bool = True) -> dict | None:
+    """Comme session(), d'apres le SHA-256 du jeton. prolonger=False : simple lecture, rien
+    n'est ecrit (ni vu_ms, ni la suppression d'une session perimee)."""
     ligne = conn.execute(
         "SELECT s.membre_id, s.vu_ms, s.expire_ms, m.nom, m.actif FROM sessions s"
         " JOIN membres m ON m.id = s.membre_id WHERE s.jeton_hache = ?", (h,)).fetchone()
@@ -126,9 +135,12 @@ def session(conn: sqlite3.Connection, jeton: str, maintenant: int) -> dict | Non
         return None
     if (not ligne["actif"] or maintenant >= ligne["expire_ms"]
             or maintenant - ligne["vu_ms"] >= INACTIVITE_MS):
-        with conn:
-            conn.execute("DELETE FROM sessions WHERE jeton_hache = ?", (h,))
+        if prolonger:
+            with conn:
+                conn.execute("DELETE FROM sessions WHERE jeton_hache = ?", (h,))
         return None
+    if not prolonger:
+        return {"membre_id": ligne["membre_id"], "nom": ligne["nom"]}
     # pas une ecriture par requete : l'inactivite se compte donc a VU_PAS_MS pres
     if maintenant - ligne["vu_ms"] > VU_PAS_MS:
         with conn:
@@ -197,7 +209,8 @@ def verifier_origine(app: ASGIApp, origine: str) -> ASGIApp:
 
 def exiger_session(app: ASGIApp, maintenant: Callable[[], int]) -> ASGIApp:
     """Middleware : toute route /api/ (hors SANS_SESSION) exige un jeton valable,
-    sinon 401 {"erreur": "session"}. Le membre est mis dans request.state.membre."""
+    sinon 401 {"erreur": "session"}. Le membre est mis dans request.state.membre, le
+    SHA-256 du jeton dans request.state.jeton_hache (le direct revoit la session)."""
     async def garde(scope: Scope, receive: Receive, send: Send) -> None:
         chemin = scope.get("path", "")
         if scope["type"] == "websocket" and chemin.startswith("/api/"):
@@ -208,11 +221,14 @@ def exiger_session(app: ASGIApp, maintenant: Callable[[], int]) -> ASGIApp:
             jeton = _jeton(Headers(scope=scope))
             s = None
             if jeton is not None:
-                s = session(scope["app"].state.console_db, jeton, maintenant())
+                s = session(scope["app"].state.console_db, jeton, maintenant(),
+                            prolonger=chemin not in SANS_PROLONGER)
             if s is None:
                 await _erreur("session", 401)(scope, receive, send)
                 return
-            scope.setdefault("state", {})["membre"] = s
+            etat = scope.setdefault("state", {})
+            etat["membre"] = s
+            etat["jeton_hache"] = _hacher(jeton)
         await app(scope, receive, send)
     return garde
 
@@ -445,6 +461,8 @@ class Acces:
             # ses invitations pas encore utilisees ne valent plus rien
             conn.execute("DELETE FROM invitations WHERE par_membre_id = ? AND utilise_ms IS NULL",
                          (membre_id,))
+        # ses flux du direct ouverts se terminent tout de suite (pas au battement suivant)
+        request.app.state.direct.couper_membre(membre_id)
         journaliser(conn, request.state.membre["nom"], _tailscale(request), "retrait",
                     {"id": membre_id, "nom": ligne["nom"]})
         return JSONResponse({"ok": True})
