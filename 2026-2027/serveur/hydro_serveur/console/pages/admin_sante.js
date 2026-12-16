@@ -51,12 +51,14 @@ function dessiner(s) {
     pctUtilise === null ? null : el("small", { classe: "doux", texte: pctUtilise + " % utilisé" })));
 
   // bases
+  // null : fichier illisible pour la console (droits), different d'un fichier absent (0)
   const t = s.tailles_mo || {};
+  const taille = (nom, v) => v === null ? ligne(nom, "illisible", "doux") : ligne(nom, mo(v));
   cartes.append(carte("Tailles",
-    ligne("Base complète", mo(t.complet)),
-    ligne("Base publique", mo(t.public)),
-    ligne("Base de la console", mo(t.console)),
-    ligne("Boîtes noires archivées", mo(t.boite_noire))));
+    taille("Base complète", t.complet),
+    taille("Base publique", t.public),
+    taille("Base de la console", t.console),
+    taille("Boîtes noires archivées", t.boite_noire)));
 
   // temperature
   const c = s.temperature_c;

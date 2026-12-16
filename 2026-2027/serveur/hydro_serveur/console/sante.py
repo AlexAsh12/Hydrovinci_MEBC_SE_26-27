@@ -19,28 +19,44 @@ JOURNAL_DEFAUT = 100
 JOURNAL_MAX = 500
 
 
-def _taille_fichier(chemin: Path) -> int:
+def _taille_fichier(chemin: Path) -> int | None:
+    """Taille en octets ; 0 si le fichier n'existe pas, None s'il est illisible (droits :
+    la console n'est pas du groupe hydro-public, par exemple)."""
     try:
-        return chemin.stat().st_size
-    except OSError:
+        return os.stat(chemin).st_size
+    except FileNotFoundError:
         return 0
+    except OSError:
+        return None
 
 
-def _taille_base(chemin: Path) -> int:
-    """Fichier de base et son -wal."""
-    return _taille_fichier(chemin) + _taille_fichier(chemin.with_name(chemin.name + "-wal"))
-
-
-def _taille_dossier(dossier: Path) -> int:
+def _somme(tailles) -> int | None:
     total = 0
-    for racine, _, fichiers in os.walk(dossier):
-        for nom in fichiers:
-            total += _taille_fichier(Path(racine) / nom)
+    for t in tailles:
+        if t is None:
+            return None
+        total += t
     return total
 
 
-def _mo(octets: int) -> float:
-    return round(octets / MO, 1)
+def _taille_base(chemin: Path) -> int | None:
+    """Fichier de base et son -wal."""
+    return _somme((_taille_fichier(chemin), _taille_fichier(chemin.with_name(chemin.name + "-wal"))))
+
+
+def _taille_dossier(dossier: Path) -> int | None:
+    illisible = []
+
+    def noter(erreur: OSError) -> None:
+        if not isinstance(erreur, FileNotFoundError):
+            illisible.append(erreur)
+    total = _somme(_taille_fichier(Path(racine) / nom)
+                   for racine, _, fichiers in os.walk(dossier, onerror=noter) for nom in fichiers)
+    return None if illisible else total
+
+
+def _mo(octets: int | None) -> float | None:
+    return None if octets is None else round(octets / MO, 1)
 
 
 def _tailles(cfg: Config, cfgc: ConfigConsole) -> dict:

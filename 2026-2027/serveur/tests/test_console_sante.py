@@ -147,3 +147,30 @@ def test_journal_et_sante_exigent_une_session(tmp_path):
                     r = await h.get(c.url + chemin, headers={"Host": "localhost"})
                     assert r.status_code == 401
     lancer(scenario())
+
+
+def test_taille_illisible(tmp_path, monkeypatch):
+    """Un fichier qu'on ne peut pas lire (droits) vaut None, pas 0 ; absent vaut 0."""
+    cfg, cfgc, _ = _preparer(tmp_path, monkeypatch)
+    _ecrire(cfg.base_complete, MO)
+    _ecrire(cfg.dossier_archive / "a.jsonl", MO)
+    stat = sante.os.stat
+
+    def stat_refuse(chemin, *a, **kw):
+        if sante.Path(chemin).name.startswith(sante.Path(cfg.base_publique).name):
+            raise PermissionError(13, "permission refusee", str(chemin))
+        return stat(chemin, *a, **kw)
+    monkeypatch.setattr(sante.os, "stat", stat_refuse)
+    m = lancer(sante.mesurer(cfg, cfgc))
+    assert m["tailles_mo"] == {"complet": 1.0, "public": None, "console": 0.0, "boite_noire": 1.0}
+
+
+def test_dossier_illisible(tmp_path, monkeypatch):
+    cfg, cfgc, _ = _preparer(tmp_path, monkeypatch)
+    _ecrire(cfg.dossier_archive / "a.jsonl", MO)
+
+    def walk(dossier, onerror=None):
+        onerror(PermissionError(13, "permission refusee", str(dossier)))
+        return iter(())
+    monkeypatch.setattr(sante.os, "walk", walk)
+    assert lancer(sante.mesurer(cfg, cfgc))["tailles_mo"]["boite_noire"] is None
