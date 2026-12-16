@@ -17,6 +17,9 @@ const TRACE_MAX = 4000;
 const PAS_TRACE_M = 2;
 const FERMETURE_CACHEE_MS = 60000;  // page cachee : le flux est ferme, puis rouvert au retour
 const REPRISE_MS = 10000;           // flux refuse (trop de monde) : nouvel essai, au hasard
+const REPRISE_TRACE_MS = 3000;
+const ESSAIS_TRACE = 6;
+const SAUT_HORLOGE_MS = 5000;       // l'heure de l'appareil a ete changee
 
 let carte = null;
 let actif = false;
@@ -25,6 +28,7 @@ let ouvert = false;                 // le flux repond
 let direct = null;                  // null : pas encore su ; false : eteint ; true : allume
 let recu = {};                      // dernieres valeurs : gps, vitesse, imu, batteries, liaison
 let decalage = null;                // heure du serveur - heure de l'appareil
+let demandeTrace = 0;               // seule la derniere demande de trace compte
 let points = [], premierVif = null; // trace : [lon, lat, ts] ou null (trou)
 const lissage = new Lissage(RETARD_MS);
 
@@ -39,11 +43,14 @@ function surMessage(m, premier) {
     majEtat();
     return;
   }
+  // page ouverte, flux rouvert, ou direct revenu apres une panne du collecteur
+  const debut = premier || direct !== true;
   direct = true;
   // le message le moins retarde donne l'heure la plus juste ; -1 : suit une derive lente
   const d = m.maintenant - Date.now();
-  decalage = decalage === null ? d : Math.max(d, decalage - 1);
-  if (premier) chargerTrace();
+  decalage = premier || decalage === null || Math.abs(d - decalage) > SAUT_HORLOGE_MS
+    ? d : Math.max(d, decalage - 1);
+  if (debut) chargerTrace();
   for (const nom of ["gps", "vitesse", "imu", "batteries", "liaison"]) if (m[nom]) recu[nom] = m[nom];
   if (m.gps) {
     lissage.position(m.gps.ts, m.gps.lat, m.gps.lon, m.gps.cap ?? null);
@@ -60,6 +67,7 @@ function centiemes(v) { return typeof v === "number" ? v / 100 : null; }
 function effacer(suite) {
   direct = suite;
   recu = {};
+  demandeTrace++;
   points = [];
   premierVif = null;
   lissage.vider();
@@ -91,20 +99,28 @@ function ajouterPoint(g) {
 
 /* Debut de la sortie, d'avant l'ouverture de la page (ou d'une coupure) */
 async function chargerTrace() {
-  const lu = flux;
+  const demande = ++demandeTrace;
   points = [];
   premierVif = null;
-  let avant;
+  for (let essai = 1; essai <= ESSAIS_TRACE && demande === demandeTrace; essai++) {
+    const avant = await lireTrace();
+    if (demande !== demandeTrace) return;           // eteint, ferme ou redemandee entre-temps
+    if (avant) {
+      const fin = premierVif ?? Infinity;
+      points = avant.filter((p) => !p || p[0] < fin).map((p) => p && [p[2], p[1], p[0]]).concat(points);
+      carte.trace(points);
+      return;
+    }
+    // au hasard : apres une coupure, tous les spectateurs redemandent en meme temps
+    await new Promise((ok) => setTimeout(ok, essai * REPRISE_TRACE_MS * (0.5 + Math.random())));
+  }
+}
+
+async function lireTrace() {
   try {
     const r = await fetch("/api/trace", { cache: "no-store" });
-    if (!r.ok) return;
-    avant = await r.json();
-  } catch { return; }
-  if (lu !== flux || direct !== true) return;       // eteint ou ferme entre-temps
-  const fin = premierVif ?? Infinity;
-  avant = avant.filter((p) => !p || p[0] < fin).map((p) => p && [p[2], p[1], p[0]]);
-  points = avant.concat(points);
-  carte.trace(points);
+    return r.ok ? await r.json() : null;
+  } catch { return null; }
 }
 
 /* --- etat ------------------------------------------------------------------------------------ */
@@ -182,6 +198,7 @@ function ouvrir() {
 
 function fermer() {
   clearTimeout(reprise);
+  demandeTrace++;
   flux?.close();
   flux = null;
   ouvert = false;

@@ -65,7 +65,7 @@ export async function creerBateau3d() {
         rendu.clippingPlanes = [new THREE.Plane(new THREE.Vector3(0, 1, 0), 0)];
       },
       render(gl, args) {
-        if (!visible || !position) return;
+        if (!visible || !position || !rendu) return;
         // relue a chaque image : les tuiles du relief arrivent apres le bateau (un lac peut
         // etre a 200 m d'altitude)
         const sol = carte.queryTerrainElevation([position.lon, position.lat]);
@@ -92,6 +92,11 @@ export async function creerBateau3d() {
       bateau.rotation.z = (roulis ?? 0) * RAD;             // roulis > 0 : tribord descend
     },
     retirer() { position = null; },
+    /* contexte WebGL perdu : la couche sera reposee sur la carte, avec un nouveau rendu */
+    liberer() {
+      rendu?.dispose();
+      rendu = null;
+    },
     montrer(oui) { visible = oui; },
     perdu(oui) {
       gltf.scene.traverse((o) => {

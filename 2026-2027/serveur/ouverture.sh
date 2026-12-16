@@ -74,7 +74,7 @@ entete_visiteur() {
 }
 
 etat() {
-    local nom
+    local nom hote
     nom=$(nom_ts)
     echo "Service hydro-site : $(systemctl is-active hydro-site || true)"
     echo "Equipe             : https://$nom:$PORT_ESSAI (reseau Tailscale)"
@@ -84,7 +84,13 @@ etat() {
         echo "Essai public       : ferme"
     fi
     if systemctl is-active --quiet hydro-tunnel 2>/dev/null; then
-        echo "Tunnel Cloudflare  : OUVERT, https://$(sed -n 's/^ *- hostname: *//p' "$TUNNEL/config.yml")"
+        hote=$(sed -n 's/^ *- hostname: *//p' "$TUNNEL/config.yml")
+        if curl -fsS -o /dev/null --max-time 10 "https://$hote/" 2>/dev/null; then
+            echo "Tunnel Cloudflare  : OUVERT, https://$hote repond"
+        else
+            echo "Tunnel Cloudflare  : lance, mais https://$hote ne repond pas (encore ?)"
+            echo "                     voir : sudo journalctl -u hydro-tunnel -n 30"
+        fi
     else
         echo "Tunnel Cloudflare  : ferme"
     fi
@@ -146,13 +152,24 @@ tunnel)
     cloudflared tunnel login
     [ -s "$CERT" ] || { echo "Connexion a Cloudflare non terminee" >&2; exit 1; }
 
-    ID=$(sed -n 's/^tunnel: *//p' "$TUNNEL/config.yml" 2>/dev/null || true)
-    if [ -z "$ID" ] || [ ! -s "$TUNNEL/$ID.json" ]; then
-        cloudflared tunnel --origincert "$CERT" create --credentials-file "$TRAVAIL/tunnel.json" "$NOM_TUNNEL"
+    # Relance : reprendre le tunnel deja cree, s'il existe encore chez Cloudflare
+    ID=$(cat "$TUNNEL/identifiant" 2>/dev/null || true)
+    if [ -z "$ID" ] || [ ! -s "$TUNNEL/$ID.json" ] \
+            || ! cloudflared tunnel --origincert "$CERT" info "$ID" >/dev/null 2>&1; then
+        if ! cloudflared tunnel --origincert "$CERT" create --credentials-file "$TRAVAIL/tunnel.json" "$NOM_TUNNEL"; then
+            echo "Tunnel non cree. S'il existe deja un tunnel $NOM_TUNNEL chez Cloudflare, le supprimer" >&2
+            echo "dans son tableau de bord (Zero Trust, Tunnels), puis relancer cette commande." >&2
+            exit 1
+        fi
         ID=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["TunnelID"])' "$TRAVAIL/tunnel.json")
         install -m 0640 -o root -g hydro-tunnel "$TRAVAIL/tunnel.json" "$TUNNEL/$ID.json"
+        printf '%s\n' "$ID" > "$TUNNEL/identifiant"
     fi
-    cloudflared tunnel --origincert "$CERT" route dns "$ID" "$HOTE"
+    if ! cloudflared tunnel --origincert "$CERT" route dns "$ID" "$HOTE"; then
+        echo "L'adresse $HOTE n'a pas pu etre reliee au tunnel. Si elle existe deja dans le DNS de" >&2
+        echo "Cloudflare (copiee d'OVH), verifier qu'elle ne sert plus, l'y supprimer, puis relancer." >&2
+        exit 1
+    fi
 
     # Le site et rien d'autre ; le pare-feu de installer.sh interdit aussi au tunnel tout autre
     # port de la Pi

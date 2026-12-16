@@ -2,6 +2,7 @@
 import asyncio
 import gzip
 import json
+import threading
 from contextlib import asynccontextmanager, closing
 from pathlib import Path
 
@@ -17,6 +18,7 @@ from hydro_serveur.site import direct as mod_direct, rejeu
 from hydro_serveur.site.__main__ import creer_serveur
 from hydro_serveur.site.app import creer_app
 from hydro_serveur.site.direct import DirectPublic, partie
+from hydro_serveur.site.lectures import A_LA_FOIS, EN_ATTENTE_MAX, Lectures, Occupe
 from hydro_serveur.site.limites import VISITEURS_MAX, Limites
 
 EXEMPLE = Path(__file__).parent.parent / "serveur.conf.exemple"
@@ -94,7 +96,8 @@ def test_sortie_et_tranches_dans_les_bornes(tmp_path):
         assert un["batteries"]["liste"][0] == [{"nom": "Batterie 1", "c": 30.5}]
         for url in ("/api/sorties/8", "/api/sorties/8/tranches/0", "/api/sorties/7/tranches/2",
                     "/api/sorties/7/tranches/99999999999999999999999", "/api/sorties/-7",
-                    "/api/sorties/99999999999999999999999", "/api/sorties/x"):
+                    "/api/sorties/99999999999999999999999", "/api/sorties/x",
+                    "/api/sorties/" + "9" * 5000, "/api/sorties/7/tranches/x"):
             assert c.get(url).status_code == 404, url
 
 
@@ -337,7 +340,7 @@ def test_adresse_du_visiteur():
     # le visiteur peut ecrire le debut de l'en-tete, pas la fin
     assert lim.visiteur(_requete(["9.9.9.9, 1.2.3.4"])) == "1.2.3.4"
     assert lim.visiteur(_requete(["9.9.9.9", "1.2.3.4"])) == "1.2.3.4"
-    assert lim.visiteur(_requete(["2001:db8:1:2:aaaa::1"])) == "2001:db8:1:2::/64"
+    assert lim.visiteur(_requete(["2001:db8:1:2:aaaa::1"])) == "2001:db8:1::/56"
     assert lim.visiteur(_requete(["::ffff:1.2.3.4"])) == "1.2.3.4"
     assert lim.visiteur(_requete(["n'importe quoi"])) == lim.visiteur(_requete([])) == "inconnu"
 
@@ -376,6 +379,116 @@ def test_trop_de_demandes(tmp_path):
         assert int(r.headers["retry-after"]) >= 1 and "content-security-policy" in r.headers
         assert c.get("/api/sorties", headers=b).status_code == 200
         assert c.get("/", headers=a).status_code == 200         # les pages ne comptent pas
+
+
+def test_reponses_simultanees_par_visiteur():
+    lim = Limites("X", reponses=2)
+    assert [lim.entrer("a") for _ in range(3)] == [True, True, False]
+    assert lim.entrer("b")
+    lim.sortir("a")
+    assert lim.entrer("a")
+
+
+def test_direct_hors_du_debit_total():
+    lim = Limites("X", horloge=lambda: 0.0)
+    lim._total.jetons = 0
+    assert lim.requete("a") > 0 and lim.requete("a", total=False) == 0
+
+
+def test_lecteurs_lents_comptes_jusqu_au_bout(tmp_path):
+    """Un visiteur qui ne lit pas ses reponses n'occupe que ses propres places."""
+    (tmp_path / "carte").mkdir()
+    (tmp_path / "carte" / "zones.pmtiles").write_bytes(bytes(3_900_000))
+
+    async def scenario():
+        app = creer_app(*_base(tmp_path), limites=Limites("X-Forwarded-For", reponses=4))
+        serveur = creer_serveur(app, _config(tmp_path)[1])
+        serveur.config.port = 0
+        tache = asyncio.create_task(serveur.serve())
+        await attendre(lambda: serveur.started, 5)
+        port = serveur.servers[0].sockets[0].getsockname()[1]
+        ouvertes = []
+        for chemin in ["/carte/zones.pmtiles"] * 4:
+            _, w = cnx = await asyncio.open_connection("127.0.0.1", port, limit=1000)
+            ouvertes.append(cnx)
+            w.write(f"GET {chemin} HTTP/1.1\r\nHost: x\r\nX-Forwarded-For: 1.1.1.1\r\n"
+                    "Range: bytes=0-3899999\r\n\r\n".encode())
+        await attendre(lambda: app.state.limites._reponses == {"1.1.1.1": 4})
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", timeout=5) as c:
+            r = await c.get("/", headers={"X-Forwarded-For": "1.1.1.1"})
+            assert r.status_code == 429 and r.headers["retry-after"] == "1"
+            assert (await c.get("/", headers={"X-Forwarded-For": "2.2.2.2"})).status_code == 200
+        for _, w in ouvertes:
+            w.transport.abort()
+        await attendre(lambda: app.state.limites._reponses == {})
+        serveur.should_exit = True
+        await asyncio.wait_for(tache, 5)
+    lancer(scenario(), 20)
+
+
+# --- lectures partagees -------------------------------------------------------------------
+
+def test_lecture_faite_une_fois_puis_gardee():
+    t, appels = [0.0], []
+
+    def lire(x):
+        appels.append(x)
+        return {"x": x}
+
+    async def scenario():
+        l = Lectures(lambda: t[0])
+        corps = await asyncio.gather(*(l.lire("a", 10, lire, 1) for _ in range(50)))
+        assert {c.octets for c in corps} == {b'{"x":1}'} and appels == [1]
+        t[0] = 9
+        await l.lire("a", 10, lire, 1)
+        assert appels == [1]
+        t[0] = 11
+        await l.lire("a", 10, lire, 1)
+        assert appels == [1, 1]
+        assert await l.lire("b", 10, lambda: None) is None and "b" not in l._gardes
+    lancer(scenario())
+
+
+def test_trop_de_lectures_en_attente():
+    feu = threading.Event()
+
+    async def scenario():
+        l = Lectures()
+        taches = [asyncio.create_task(l.lire(k, 1, lambda: feu.wait(5)))
+                  for k in range(A_LA_FOIS + EN_ATTENTE_MAX)]
+        await asyncio.sleep(0)
+        with pytest.raises(Occupe):
+            await l.lire("de trop", 1, lambda: 1)
+        feu.set()
+        await asyncio.gather(*taches)
+        assert (await l.lire("ensuite", 1, lambda: 1)).octets == b"1" and not l._en_cours
+    lancer(scenario())
+
+
+def test_memoire_des_lectures_bornee(monkeypatch):
+    monkeypatch.setattr("hydro_serveur.site.lectures.MEMOIRE_MAX", 2500)
+
+    async def scenario():
+        l = Lectures()
+        for k in range(20):
+            await l.lire(k, 100, lambda: "x" * 900)
+        assert len(l._gardes) == 2 and 19 in l._gardes
+        assert l._memoire == sum(len(c.octets) for _, c in l._gardes.values())
+    lancer(scenario())
+
+
+def test_direct_eteint_pendant_la_lecture_de_la_trace(tmp_path, monkeypatch):
+    with _client(tmp_path) as c:
+        direct = c.app.state.direct
+        direct.depuis = DEBUT
+        assert c.get("/api/trace").json()
+
+        def eteindre(base, depuis):
+            direct.depuis = None
+            return [[DEBUT, 43.7, 7.4]]
+        direct.depuis = DEBUT + 1
+        monkeypatch.setattr(rejeu, "trace_direct", eteindre)
+        assert c.get("/api/trace").json() == []
 
 
 def test_trop_de_spectateurs(tmp_path):
@@ -434,6 +547,10 @@ def test_carte_par_morceaux_non_compressee(tmp_path):
         r = c.get("/carte/relief.pmtiles", headers={"Range": "bytes=0-99", "Accept-Encoding": "gzip"})
         assert r.status_code == 206 and len(r.content) == 100
         assert "content-encoding" not in r.headers
+        for plage in (None, "bytes=0-", "bytes=-5", "bytes=0-9999999", "bytes=5-1", "bytes=0-1,3-4"):
+            r = c.get("/carte/relief.pmtiles", headers={"Range": plage} if plage else {})
+            assert r.status_code == 416, plage
+        assert c.get("/carte/absent.pmtiles", headers={"Range": "bytes=0-0"}).status_code == 404
 
 
 def test_aucune_donnee_d_energie(tmp_path):

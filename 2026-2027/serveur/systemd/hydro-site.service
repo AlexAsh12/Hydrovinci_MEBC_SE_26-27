@@ -18,7 +18,10 @@ RestartSec=5
 # Un afflux de visiteurs ne doit gener ni le collecteur ni la console
 Nice=10
 CPUWeight=20
+# MemoryMax est sans effet tant que le noyau de la Pi demarre avec cgroup_disable=memory (son
+# reglage d'origine) : si la memoire manque, le noyau arrete alors le site en premier
 MemoryMax=500M
+OOMScoreAdjust=900
 TasksMax=128
 NoNewPrivileges=yes
 ProtectSystem=strict

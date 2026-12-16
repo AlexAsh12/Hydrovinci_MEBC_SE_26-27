@@ -167,6 +167,7 @@ class Commandes {
 export function creerCarte(conteneur, { defaut = "2d", cle = null, surMode = null } = {}) {
   let carte = null;
   let prete = false;
+  let chargee = false;        // sources et couches de la trace posees
   let suivre = true;          // la carte suit le bateau tant qu'on ne la deplace pas
   let cadree = false;         // premier cadrage sur le bateau fait
   let position = null, points = [], complete = [];
@@ -294,7 +295,18 @@ export function creerCarte(conteneur, { defaut = "2d", cle = null, surMode = nul
       carte.resize();
       if (mode === "3d") carte.setPadding(margesVue());
     }).observe(conteneur);
+    // L'appareil peut reprendre la carte graphique (page en arriere-plan, memoire). MapLibre
+    // refait la carte a son retour, sauf la couche du bateau
+    carte.on("webglcontextlost", () => {
+      prete = false;
+      bateau3d?.liberer();
+    });
+    carte.on("webglcontextrestored", () => {
+      if (!chargee) return;
+      if (carte.style?._loaded) reprendre(); else carte.once("style.load", reprendre);
+    });
     carte.on("load", () => {
+      chargee = true;
       // maxzoom : avec la valeur par defaut (18), MapLibre laisse l'ancienne trace sur le
       // relief aux zooms plus forts (son cache ne reconnait pas les tuiles agrandies)
       carte.addSource("trace-complete", { type: "geojson", data: geojson([]), maxzoom: 24 });
@@ -312,6 +324,14 @@ export function creerCarte(conteneur, { defaut = "2d", cle = null, surMode = nul
       if (lireChoix(cle, defaut) === "3d") changerMode("3d");
     });
   })();
+
+  function reprendre() {
+    if (bateau3d && !carte.getLayer("bateau-3d")) carte.addLayer(bateau3d.couche);
+    prete = true;
+    traceAJour = completeAJour = false;
+    if (bateau3d) regler(mode === "3d", false);
+    appliquer();
+  }
 
   /* --- 3D --------------------------------------------------------------------------------- */
 
@@ -350,6 +370,7 @@ export function creerCarte(conteneur, { defaut = "2d", cle = null, surMode = nul
     aplats = couches.filter((c) => c.type === "fill" && COULEURS_3D[c["source-layer"]])
       .map((c) => [c.id, c.paint["fill-color"], COULEURS_3D[c["source-layer"]]]);
     etiquettes2d = couches.filter((c) => c.type === "symbol" && !/places/.test(c.id)).map((c) => c.id);
+    if (!prete) throw new Error("contexte WebGL perdu");
     carte.addLayer(nouveau.couche);
     nouveau.perdu(perdu);
     couches3d = ids;
@@ -362,7 +383,8 @@ export function creerCarte(conteneur, { defaut = "2d", cle = null, surMode = nul
       bottom: 0, left: 0, right: 0 };
   }
 
-  function regler(mode3d) {
+  /* cadrer = false : la camera reste ou elle est */
+  function regler(mode3d, cadrer = true) {
     for (const id of couches3d) carte.setLayoutProperty(id, "visibility", mode3d ? "visible" : "none");
     for (const [id, en2d, en3d] of aplats) carte.setPaintProperty(id, "fill-color", mode3d ? en3d : en2d);
     bateau3d?.montrer(mode3d);
@@ -375,12 +397,13 @@ export function creerCarte(conteneur, { defaut = "2d", cle = null, surMode = nul
     for (const g of [carte.touchZoomRotate, carte.keyboard]) {
       if (mode3d) g.enableRotation(); else g.disableRotation();
     }
+    if (mode3d) carte.setLight({ anchor: "map", position: [1.2, 200, 35], intensity: 0.3 });
+    if (!cadrer) return;
     if (mode3d) {
       carte.setMaxPitch(80);
       if (marqueurPose) { marqueur.remove(); marqueurPose = false; }
       derriere = true;
       const suivi = suivre && position;
-      carte.setLight({ anchor: "map", position: [1.2, 200, 35], intensity: 0.3 });
       carte.jumpTo({ pitch: INCLINAISON_3D,
         padding: margesVue(), ...(suivi ? { zoom: ZOOM_BATEAU_3D,
           center: [position.lon, position.lat], bearing: attitude.cap ?? 0 }

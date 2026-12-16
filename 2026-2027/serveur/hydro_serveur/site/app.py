@@ -1,8 +1,8 @@
 """Application Starlette du site public (GET seulement)."""
 import asyncio
 import gzip
-import json
 import logging
+import re
 import sqlite3
 from collections.abc import Callable
 from contextlib import asynccontextmanager
@@ -22,6 +22,7 @@ from ..config import Config, ConfigSite
 from ..pages import Pages, route_carte
 from . import rejeu
 from .direct import DirectPublic, flux
+from .lectures import Corps, Lectures, Occupe, fabriquer
 from .limites import Limites
 
 PAGES = Path(__file__).parent / "pages"
@@ -39,30 +40,45 @@ ENTETES = {
     "Referrer-Policy": "strict-origin-when-cross-origin",
 }
 COMPRESSIBLES = {".html", ".js", ".mjs", ".css", ".json", ".svg", ".pbf", ".glb"}
-TAILLE_MIN_GZIP = 1000
 CACHE_LONG = "public, max-age=86400"      # bibliotheques et cartes : changent rarement
 ATTENTE_FLUX_S = 30                       # trop de spectateurs : reessayer plus tard
-NUMERO_MAX = 10**9                        # sqlite refuse les entiers de plus de 64 bits
+ATTENTE_OCCUPE_S = 5
+# Duree de garde des reponses. La presence d'une sortie est relue a chaque demande ; la duree
+# ne retarde que des mesures ajoutees apres coup par un import.
+GARDE_LISTE_S, GARDE_TRACE_S, GARDE_SORTIE_S = 1, 4, 120
+NUMERO = re.compile(r"[0-9]{1,9}")
+# Cartes : les pages les lisent par petits morceaux ; jamais un fichier entier d'un coup
+PLAGE = re.compile(r"bytes=([0-9]{1,12})-([0-9]{1,12})")
+PLAGE_MAX = 4_000_000
+GROS_CORPS = 65_536
 
 
 def _accepte_gzip(entetes: Headers) -> bool:
     return "gzip" in entetes.get("accept-encoding", "").lower()
 
 
-def repondre(request: Request, objet, statut: int = 200) -> Response:
-    """JSON jamais garde en cache : une sortie retiree disparait tout de suite."""
-    corps = json.dumps(objet, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+def envoyer_corps(request: Request, corps: Corps, statut: int = 200) -> Response:
+    """JSON jamais garde par le navigateur ni le relais : une sortie retiree disparait tout de
+    suite."""
     entetes = {"Cache-Control": "no-store", "Vary": "Accept-Encoding"}
-    if len(corps) >= TAILLE_MIN_GZIP and _accepte_gzip(request.headers):
-        corps = gzip.compress(corps, 5)
-        entetes["Content-Encoding"] = "gzip"
-    return Response(corps, statut, entetes, media_type="application/json")
+    octets = corps.octets
+    if corps.comprime:
+        if _accepte_gzip(request.headers):
+            entetes["Content-Encoding"] = "gzip"
+        else:
+            octets = corps.clair()
+    return Response(octets, statut, entetes, media_type="application/json")
+
+
+def repondre(request: Request, objet, statut: int = 200, attente: int = 0) -> Response:
+    reponse = envoyer_corps(request, fabriquer(objet), statut)
+    if attente:
+        reponse.headers["Retry-After"] = str(attente)
+    return reponse
 
 
 def trop(request: Request, attente: int) -> Response:
-    reponse = repondre(request, {"erreur": "trop de demandes"}, 429)
-    reponse.headers["Retry-After"] = str(attente)
-    return reponse
+    return repondre(request, {"erreur": "trop de demandes"}, 429, attente)
 
 
 class PagesSite(Pages):
@@ -96,7 +112,8 @@ class PagesSite(Pages):
 
 
 def garder(app: ASGIApp, limites: Limites) -> ASGIApp:
-    """Middleware : en-tetes de securite partout, limite de requetes sur /api/."""
+    """Middleware : en-tetes de securite, reponses simultanees limitees partout, debit de
+    requetes limite sur /api/."""
     async def garde(scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
             await app(scope, receive, send)
@@ -105,14 +122,27 @@ def garder(app: ASGIApp, limites: Limites) -> ASGIApp:
         async def envoyer(message: Message) -> None:
             if message["type"] == "http.response.start":
                 MutableHeaders(scope=message).update(ENTETES)
+            elif (message["type"] == "http.response.body" and not message.get("more_body")
+                    and len(message.get("body", b"")) > GROS_CORPS):
+                # fin envoyee a part : uvicorn attend alors que le visiteur ait lu le corps, et
+                # la reponse reste comptee jusque-la
+                await send({**message, "more_body": True})
+                message = {"type": "http.response.body", "body": b""}
             await send(message)
-        if scope["path"].startswith("/api/"):
-            request = Request(scope)
-            attente = limites.requete(limites.visiteur(request))
-            if attente:
-                await trop(request, attente)(scope, receive, envoyer)
-                return
-        await app(scope, receive, envoyer)
+        request = Request(scope)
+        visiteur = limites.visiteur(request)
+        if not limites.entrer(visiteur):
+            await trop(request, 1)(scope, receive, envoyer)
+            return
+        try:
+            if scope["path"].startswith("/api/"):
+                attente = limites.requete(visiteur, total=scope["path"] != "/api/direct")
+                if attente:
+                    await trop(request, attente)(scope, receive, envoyer)
+                    return
+            await app(scope, receive, envoyer)
+        finally:
+            limites.sortir(visiteur)
     return garde
 
 
@@ -131,7 +161,7 @@ class FluxCompte(StreamingResponse):
             self._limites.fermer_flux(self._visiteur)
 
 
-# --- routes (celles en `def` tournent dans un fil a part : lecture de la base) --------------
+# --- routes -----------------------------------------------------------------------------------
 
 async def index(request: Request) -> Response:
     return await request.app.state.pages.get_response("index.html", request.scope)
@@ -147,39 +177,69 @@ async def route_direct(request: Request) -> Response:
     return FluxCompte(flux(request.app.state.direct), limites, visiteur)
 
 
-def _lire_base(request: Request, fonction, *args) -> Response:
+def _introuvable(request: Request) -> Response:
+    return repondre(request, {"erreur": "sortie introuvable"}, 404)
+
+
+async def _lire(request: Request, cle: tuple, duree_s: float, fonction, *args) -> Response:
+    etat = request.app.state
     try:
-        resultat = fonction(request.app.state.cfg.base_publique, *args)
+        corps = await etat.lectures.lire(cle, duree_s, fonction, etat.cfg.base_publique, *args)
+    except Occupe:
+        return repondre(request, {"erreur": "occupe"}, 503, ATTENTE_OCCUPE_S)
     except sqlite3.Error:
-        journal.warning("public.db illisible", exc_info=True)
-        return repondre(request, {"erreur": "indisponible"}, 503)
-    if resultat is None:
-        return repondre(request, {"erreur": "sortie introuvable"}, 404)
-    return repondre(request, resultat)
+        return _illisible(request)
+    return _introuvable(request) if corps is None else envoyer_corps(request, corps)
 
 
-def _numero(request: Request, nom: str) -> int:
-    return min(request.path_params[nom], NUMERO_MAX)
+def _illisible(request: Request) -> Response:
+    journal.warning("public.db illisible", exc_info=True)
+    return repondre(request, {"erreur": "indisponible"}, 503, ATTENTE_OCCUPE_S)
 
 
-def route_trace(request: Request) -> Response:
-    depuis = request.app.state.direct.depuis
-    return repondre(request, []) if depuis is None else _lire_base(request, rejeu.trace_direct, depuis)
+async def route_trace(request: Request) -> Response:
+    direct: DirectPublic = request.app.state.direct
+    depuis = direct.depuis
+    if depuis is None:
+        return repondre(request, [])
+    reponse = await _lire(request, ("trace", depuis), GARDE_TRACE_S, rejeu.trace_direct, depuis)
+    # eteint pendant la lecture : rien ne sort
+    return reponse if direct.depuis == depuis else repondre(request, [])
 
 
-def route_sorties(request: Request) -> Response:
-    return _lire_base(request, rejeu.lister)
+async def route_sorties(request: Request) -> Response:
+    return await _lire(request, ("sorties",), GARDE_LISTE_S, rejeu.lister)
 
 
-def route_sortie(request: Request) -> Response:
-    return _lire_base(request, rejeu.lire_sortie, _numero(request, "ident"))
+async def _lire_sortie(request: Request, fonction, *args: int) -> Response:
+    """Reponse sur une sortie encore publiee au moment de la demande."""
+    if not NUMERO.fullmatch(request.path_params["ident"]):
+        return _introuvable(request)
+    ident = int(request.path_params["ident"])
+    try:
+        sortie = await run_in_threadpool(rejeu.trouver, request.app.state.cfg.base_publique, ident)
+    except sqlite3.Error:
+        return _illisible(request)
+    if sortie is None or (args and not rejeu.dans_la_sortie(sortie, *args)):
+        return _introuvable(request)
+    return await _lire(request, (fonction.__name__, sortie, *args), GARDE_SORTIE_S,
+                       fonction, ident, *args)
 
 
-def route_tranche(request: Request) -> Response:
-    return _lire_base(request, rejeu.lire_tranche, _numero(request, "ident"), _numero(request, "n"))
+async def route_sortie(request: Request) -> Response:
+    return await _lire_sortie(request, rejeu.lire_sortie)
+
+
+async def route_tranche(request: Request) -> Response:
+    if not NUMERO.fullmatch(request.path_params["n"]):
+        return _introuvable(request)
+    return await _lire_sortie(request, rejeu.lire_tranche, int(request.path_params["n"]))
 
 
 async def route_carte_site(request: Request) -> Response:
+    plage = PLAGE.fullmatch(request.headers.get("range", ""))
+    if plage is None or not 0 <= int(plage[2]) - int(plage[1]) < PLAGE_MAX:
+        return Response(status_code=416)
     reponse = await route_carte(request)
     if reponse.status_code == 200:
         reponse.headers["Cache-Control"] = CACHE_LONG
@@ -202,6 +262,7 @@ def creer_app(cfg: Config, cfgs: ConfigSite, *, maintenant: Callable[[], int] = 
 
     @asynccontextmanager
     async def lifespan(app: Starlette):
+        app.state.lectures = Lectures()
         app.state.direct = DirectPublic(cfg.adresse_public, maintenant)
         tache = asyncio.create_task(app.state.direct.tourner())
         tache.add_done_callback(lambda t: _fin_du_direct(app, t))
@@ -217,8 +278,8 @@ def creer_app(cfg: Config, cfgs: ConfigSite, *, maintenant: Callable[[], int] = 
             Route("/api/direct", route_direct),
             Route("/api/trace", route_trace),
             Route("/api/sorties", route_sorties),
-            Route("/api/sorties/{ident:int}", route_sortie),
-            Route("/api/sorties/{ident:int}/tranches/{n:int}", route_tranche),
+            Route("/api/sorties/{ident}", route_sortie),
+            Route("/api/sorties/{ident}/tranches/{n}", route_tranche),
             Route("/carte/{fichier}", route_carte_site),
             Mount("/", pages := PagesSite(PAGES)),
         ],

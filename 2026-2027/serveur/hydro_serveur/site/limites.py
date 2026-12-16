@@ -10,10 +10,11 @@ from collections.abc import Callable
 
 from starlette.requests import Request
 
-FLUX_VISITEUR = 60
+FLUX_VISITEUR = 40
 FLUX_TOTAL = 300
+REPONSES_VISITEUR = 100                        # en cours d'envoi en meme temps, flux compris
 RAFALE_VISITEUR, DEBIT_VISITEUR = 120, 10.0     # requetes d'un coup, puis par seconde
-RAFALE_TOTAL, DEBIT_TOTAL = 300, 40.0
+RAFALE_TOTAL, DEBIT_TOTAL = 600, 100.0
 VISITEURS_MAX = 5000
 
 
@@ -31,24 +32,26 @@ class _Seau:
 
 class Limites:
     def __init__(self, entete: str, *, flux_visiteur: int = FLUX_VISITEUR,
-                 flux_total: int = FLUX_TOTAL, rafale: int = RAFALE_VISITEUR,
-                 debit: float = DEBIT_VISITEUR,
+                 flux_total: int = FLUX_TOTAL, reponses: int = REPONSES_VISITEUR,
+                 rafale: int = RAFALE_VISITEUR, debit: float = DEBIT_VISITEUR,
                  horloge: Callable[[], float] = time.monotonic) -> None:
         self._entete = entete
         self._flux_visiteur, self._flux_total = flux_visiteur, flux_total
+        self._reponses_max = reponses
         self._rafale, self._debit = rafale, debit
         self._horloge = horloge
         self._seaux: dict[str, _Seau] = {}
         self._total = _Seau(RAFALE_TOTAL, DEBIT_TOTAL, horloge())
         self._flux: dict[str, int] = {}
+        self._reponses: dict[str, int] = {}
 
     @property
     def visiteurs(self) -> int:
         return len(self._seaux)
 
     def visiteur(self, request: Request) -> str:
-        """Adresse du visiteur ; IPv6 : son reseau /64, un abonne en a des milliards. La
-        derniere adresse de l'en-tete est celle que le relais a vue ; celles d'avant peuvent
+        """Adresse du visiteur ; IPv6 : son reseau /56, la part d'un abonne. La derniere
+        adresse de l'en-tete est celle que le relais a vue ; celles d'avant peuvent
         etre ecrites par le visiteur lui-meme."""
         brut = ",".join(request.headers.getlist(self._entete)).rpartition(",")[2].strip()
         try:
@@ -58,23 +61,25 @@ class Limites:
         if ip.version == 6:
             if ip.ipv4_mapped:
                 return str(ip.ipv4_mapped)
-            return str(ipaddress.ip_network((int(ip), 64), strict=False))
+            return str(ipaddress.ip_network((int(ip), 56), strict=False))
         return str(ip)
 
-    def requete(self, visiteur: str) -> int:
-        """0 si la requete passe, sinon le nombre de secondes a attendre."""
+    def requete(self, visiteur: str, *, total: bool = True) -> int:
+        """0 si la requete passe, sinon le nombre de secondes a attendre. total=False : ne
+        compte que pour le visiteur (le direct a deja sa propre limite, FLUX_TOTAL)."""
         t = self._horloge()
         seau = self._seaux.get(visiteur)
         if seau is None:
             if len(self._seaux) >= VISITEURS_MAX:
                 self._oublier(t)
             seau = self._seaux[visiteur] = _Seau(self._rafale, self._debit, t)
-        for s in (seau, self._total):
+        seaux = (seau, self._total) if total else (seau,)
+        for s in seaux:
             s.remplir(t)
             if s.jetons < 1:
                 return max(1, math.ceil((1 - s.jetons) / s.debit))
-        seau.jetons -= 1
-        self._total.jetons -= 1
+        for s in seaux:
+            s.jetons -= 1
         return 0
 
     def _oublier(self, t: float) -> None:
@@ -93,8 +98,22 @@ class Limites:
         return True
 
     def fermer_flux(self, visiteur: str) -> None:
-        reste = self._flux.get(visiteur, 0) - 1
-        if reste > 0:
-            self._flux[visiteur] = reste
-        else:
-            self._flux.pop(visiteur, None)
+        _retirer(self._flux, visiteur)
+
+    def entrer(self, visiteur: str) -> bool:
+        """Compte une reponse en cours ; False si ce visiteur en a deja trop."""
+        if self._reponses.get(visiteur, 0) >= self._reponses_max:
+            return False
+        self._reponses[visiteur] = self._reponses.get(visiteur, 0) + 1
+        return True
+
+    def sortir(self, visiteur: str) -> None:
+        _retirer(self._reponses, visiteur)
+
+
+def _retirer(comptes: dict[str, int], visiteur: str) -> None:
+    reste = comptes.get(visiteur, 0) - 1
+    if reste > 0:
+        comptes[visiteur] = reste
+    else:
+        comptes.pop(visiteur, None)

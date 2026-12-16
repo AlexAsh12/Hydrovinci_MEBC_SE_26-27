@@ -74,6 +74,18 @@ def lister(base: Path) -> list[dict]:
                 for s in conn.execute(_SORTIES + " ORDER BY debut_ms DESC").fetchall()]
 
 
+def trouver(base: Path, ident: int) -> tuple | None:
+    """Ligne de la sortie si elle est publiee ; change si l'equipe la renomme ou la recoupe."""
+    with closing(ouvrir_lecture(base)) as conn:
+        s = _sortie(conn, ident)
+        return None if s is None else tuple(s)
+
+
+def dans_la_sortie(sortie: tuple, n: int) -> bool:
+    _, debut_ms, fin_ms, *_ = sortie
+    return debut_ms + n * TRANCHE_MS <= fin_ms
+
+
 def lire_sortie(base: Path, ident: int) -> dict | None:
     with closing(ouvrir_lecture(base)) as conn:
         s = _sortie(conn, ident)
