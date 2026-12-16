@@ -1,5 +1,4 @@
 """Outils de carte/ : relief de la vue 3D et modele du bateau."""
-import gzip
 import importlib.util
 import json
 import struct
@@ -38,34 +37,14 @@ def test_png_aller_retour():
 
 
 def test_aplanir_mer_et_demi_metre():
-    lu = relief.aplanir(_rvb(-812.3) + _rvb(0) + _rvb(197.7) + _rvb(1234.2))
+    lu = relief.aplanir(_rvb(-812.3) + _rvb(0) + _rvb(197.7) + _rvb(1234.2), 13)
     assert [_metres(lu[i:i + 3]) for i in range(0, 12, 3)] == [0, 0, 197.5, 1234.0]
-
-
-def test_numero_de_tuile():
-    """Valeurs de la specification PMTiles v3."""
-    assert [relief.numero(*t) for t in ((0, 0, 0), (1, 0, 0), (1, 0, 1), (1, 1, 1), (1, 1, 0),
-                                        (2, 0, 0))] == [0, 1, 2, 3, 4, 5]
-    assert relief.numero(12, 3423, 1763) == 19078479
-
-
-def test_archive_pmtiles():
-    tuiles = {(0, 0, 0): b"monde", (1, 0, 0): b"mer", (1, 1, 1): b"mer"}
-    a = relief.ecrire_pmtiles(tuiles, (7.0, 43.0, 8.0, 44.0), 0, 1, {"name": "relief"})
-    assert a[:8] == b"PMTiles\x03"
-    o_rep, l_rep, o_meta, l_meta, _, _, o_don, l_don, adressees, entrees, contenus = (
-        struct.unpack("<11Q", a[8:96]))
-    assert (adressees, entrees, contenus) == (3, 3, 2)          # la mer n'est ecrite qu'une fois
-    assert json.loads(gzip.decompress(a[o_meta:o_meta + l_meta])) == {"name": "relief"}
-    assert a[o_don:] == b"mondemer" and len(a) == o_don + l_don
-    rep = gzip.decompress(a[o_rep:o_rep + l_rep])
-    # nombre, ecarts des numeros (0, 1, 3), suites, tailles, positions + 1
-    assert list(rep) == [3, 0, 1, 2, 1, 1, 1, 5, 3, 3, 1, 6, 6]
+    assert _metres(relief.aplanir(_rvb(197.7), 5)) == 196      # de loin : a 4 m pres
 
 
 def test_zones_de_relief():
     zones = relief.lire_zones(relief.ZONES)
-    assert {z[0] for z in zones} >= {"monaco", "come"}
+    assert {z[0] for z in zones} >= {"monaco", "come", "paris"}
     tuiles = relief.tuiles_des_zones(zones)
     assert (0, 0, 0) in tuiles and len(tuiles) < 1000
 

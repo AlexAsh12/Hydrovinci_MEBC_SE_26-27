@@ -14,11 +14,6 @@ SHA-256 des fichiers de ce dossier, verifiees par tests/test_bibliotheques.py.
     ee5fc05a0677eaf69601d2c7db0d9ecd6cc27c3abc1d0733bc9ed34707cf8ef2  LICENSE-maplibre-gl.txt
    (licence : package/LICENSE.txt du meme paquet)
 
-== pmtiles 4.5.0  (licence BSD-3-Clause, d'apres package.json ; pas de fichier de licence dans le paquet)
-   Source : https://registry.npmjs.org/pmtiles/-/pmtiles-4.5.0.tgz (package/dist/pmtiles.js)
-   Version navigateur : script classique qui definit la variable globale `pmtiles`.
-    caf981bc46f6327ee7e65d5dc964d89d38a69f60edca2bd4c5c890c21b554c6c  pmtiles.js
-
 == uplot 1.6.32  (licence MIT)
    Source : https://registry.npmjs.org/uplot/-/uplot-1.6.32.tgz (package/dist/..., package/LICENSE)
     19c8d4c6ad88929a79f4ae49d6f7161566dfd0ba3d15cc495e974f787eb78f1f  uPlot.iife.min.js
@@ -70,8 +65,8 @@ SHA-256 des fichiers de ce dossier, verifiees par tests/test_bibliotheques.py.
     8b378ebe60e2fe500158cb0ac71cb5e8b7d92953c2abcc63a0eb90499653b5bc  three/LICENSE-three.txt
 
 == Donnees de la carte (pas dans git)
-   Extraits PMTiles du build public https://build.protomaps.com/<AAAAMMJJ>.pmtiles, faits par
-   ../../../carte/preparer_carte.sh. Donnees (c) les contributeurs d'OpenStreetMap, licence
+   fond.pmtiles : extrait du build public https://build.protomaps.com/<AAAAMMJJ>.pmtiles, fait
+   par ../../../carte/preparer_carte.py. Donnees (c) les contributeurs d'OpenStreetMap, licence
    ODbL : l'attribution doit rester affichee sur la carte.
    Relief (relief.pmtiles) : carte/preparer_relief.py, a partir des Terrain Tiles
    (https://registry.opendata.aws/terrain-tiles/) : attribution affichee en 3D.

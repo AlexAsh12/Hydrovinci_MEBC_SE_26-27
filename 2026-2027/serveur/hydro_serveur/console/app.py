@@ -15,9 +15,10 @@ from starlette.routing import Mount, Route
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from .. import cartes
 from ..collecteur import maintenant_ms
 from ..config import Config, ConfigConsole
-from ..pages import Pages, entetes_page, route_carte
+from ..pages import Pages, entetes_page
 from . import actions, base_console, historique, imports, sante
 from .acces import Acces, exiger_session, limiter_corps, verifier_origine
 from .direct import Direct, route_direct
@@ -101,7 +102,7 @@ def creer_app(cfg: Config, cfgc: ConfigConsole, *,
         Route("/api/ping", ping),
         Route("/api/direct", route_direct),
         Route("/", index),
-        Route("/carte/{fichier}", route_carte),
+        *cartes.routes,
         *actions.routes,
         *historique.routes,
         *imports.routes,
@@ -123,6 +124,7 @@ def creer_app(cfg: Config, cfgc: ConfigConsole, *,
         lifespan=lifespan,
     )
     app.state.cfg = cfg
+    app.state.cartes = cartes.Cartes(cfg.dossier_donnees / "carte")
     app.state.cfgc = cfgc
     app.state.maintenant = maintenant
     app.state.demarrer_direct = demarrer_direct

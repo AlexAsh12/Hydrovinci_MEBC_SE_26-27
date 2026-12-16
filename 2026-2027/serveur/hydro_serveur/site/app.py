@@ -1,6 +1,5 @@
 """Application Starlette du site public (GET seulement)."""
 import asyncio
-import gzip
 import logging
 import re
 import sqlite3
@@ -10,16 +9,17 @@ from pathlib import Path
 
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
-from starlette.datastructures import Headers, MutableHeaders
+from starlette.datastructures import MutableHeaders
 from starlette.middleware import Middleware
 from starlette.requests import Request
-from starlette.responses import FileResponse, Response, StreamingResponse
+from starlette.responses import Response, StreamingResponse
 from starlette.routing import Mount, Route
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from .. import cartes
 from ..collecteur import maintenant_ms
 from ..config import Config, ConfigSite
-from ..pages import Pages, route_carte
+from ..pages import Pages, accepte_gzip
 from . import rejeu
 from .direct import DirectPublic, flux
 from .lectures import Corps, Lectures, Occupe, fabriquer
@@ -39,22 +39,13 @@ ENTETES = {
     "X-Frame-Options": "DENY",
     "Referrer-Policy": "strict-origin-when-cross-origin",
 }
-COMPRESSIBLES = {".html", ".js", ".mjs", ".css", ".json", ".svg", ".pbf", ".glb"}
-CACHE_LONG = "public, max-age=86400"      # bibliotheques et cartes : changent rarement
 ATTENTE_FLUX_S = 30                       # trop de spectateurs : reessayer plus tard
 ATTENTE_OCCUPE_S = 5
 # Duree de garde des reponses. La presence d'une sortie est relue a chaque demande ; la duree
 # ne retarde que des mesures ajoutees apres coup par un import.
 GARDE_LISTE_S, GARDE_TRACE_S, GARDE_SORTIE_S = 1, 4, 120
 NUMERO = re.compile(r"[0-9]{1,9}")
-# Cartes : les pages les lisent par petits morceaux ; jamais un fichier entier d'un coup
-PLAGE = re.compile(r"bytes=([0-9]{1,12})-([0-9]{1,12})")
-PLAGE_MAX = 4_000_000
 GROS_CORPS = 65_536
-
-
-def _accepte_gzip(entetes: Headers) -> bool:
-    return "gzip" in entetes.get("accept-encoding", "").lower()
 
 
 def envoyer_corps(request: Request, corps: Corps, statut: int = 200) -> Response:
@@ -63,7 +54,7 @@ def envoyer_corps(request: Request, corps: Corps, statut: int = 200) -> Response
     entetes = {"Cache-Control": "no-store", "Vary": "Accept-Encoding"}
     octets = corps.octets
     if corps.comprime:
-        if _accepte_gzip(request.headers):
+        if accepte_gzip(request.headers):
             entetes["Content-Encoding"] = "gzip"
         else:
             octets = corps.clair()
@@ -79,36 +70,6 @@ def repondre(request: Request, objet, statut: int = 200, attente: int = 0) -> Re
 
 def trop(request: Request, attente: int) -> Response:
     return repondre(request, {"erreur": "trop de demandes"}, 429, attente)
-
-
-class PagesSite(Pages):
-    """Pages et modules communs, compresses une seule fois puis gardes en memoire."""
-
-    def __init__(self, dossier: Path) -> None:
-        super().__init__(dossier)
-        self._comprimes: dict[str, tuple[str, bytes]] = {}      # chemin -> (etag, octets)
-
-    def _comprimer(self, chemin: str, etag: str) -> bytes:
-        garde = self._comprimes.get(chemin)
-        if garde is None or garde[0] != etag:
-            garde = self._comprimes[chemin] = (etag, gzip.compress(Path(chemin).read_bytes(), 9))
-        return garde[1]
-
-    async def get_response(self, path: str, scope: Scope) -> Response:
-        reponse = await super().get_response(path, scope)
-        if path.replace("\\", "/").startswith("lib/") and reponse.status_code in (200, 304):
-            reponse.headers["cache-control"] = CACHE_LONG
-        if (not isinstance(reponse, FileResponse) or reponse.status_code != 200
-                or Path(reponse.path).suffix.lower() not in COMPRESSIBLES):
-            return reponse
-        reponse.headers["vary"] = "Accept-Encoding"
-        if not _accepte_gzip(Headers(scope=scope)):
-            return reponse
-        corps = await run_in_threadpool(self._comprimer, str(reponse.path), reponse.headers["etag"])
-        entetes = {nom: reponse.headers[nom] for nom in
-                   ("content-type", "cache-control", "etag", "last-modified", "vary")
-                   if nom in reponse.headers}
-        return Response(corps, headers={**entetes, "content-encoding": "gzip"})
 
 
 def garder(app: ASGIApp, limites: Limites) -> ASGIApp:
@@ -236,16 +197,6 @@ async def route_tranche(request: Request) -> Response:
     return await _lire_sortie(request, rejeu.lire_tranche, int(request.path_params["n"]))
 
 
-async def route_carte_site(request: Request) -> Response:
-    plage = PLAGE.fullmatch(request.headers.get("range", ""))
-    if plage is None or not 0 <= int(plage[2]) - int(plage[1]) < PLAGE_MAX:
-        return Response(status_code=416)
-    reponse = await route_carte(request)
-    if reponse.status_code == 200:
-        reponse.headers["Cache-Control"] = CACHE_LONG
-    return reponse
-
-
 def _fin_du_direct(app: Starlette, tache: asyncio.Task) -> None:
     """Comme la console : une panne de cette tache arrete le site, systemd le relance."""
     if tache.cancelled():
@@ -280,13 +231,14 @@ def creer_app(cfg: Config, cfgs: ConfigSite, *, maintenant: Callable[[], int] = 
             Route("/api/sorties", route_sorties),
             Route("/api/sorties/{ident}", route_sortie),
             Route("/api/sorties/{ident}/tranches/{n}", route_tranche),
-            Route("/carte/{fichier}", route_carte_site),
-            Mount("/", pages := PagesSite(PAGES)),
+            *cartes.routes,
+            Mount("/", pages := Pages(PAGES)),
         ],
         middleware=[Middleware(garder, limites=limites)],
         lifespan=lifespan,
     )
     app.state.cfg = cfg
+    app.state.cartes = cartes.Cartes(cfg.dossier_donnees / "carte")
     app.state.limites = limites
     app.state.pages = pages
     return app

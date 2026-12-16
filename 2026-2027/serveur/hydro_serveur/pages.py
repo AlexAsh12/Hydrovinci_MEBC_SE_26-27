@@ -3,9 +3,11 @@
 Chaque programme sert ses propres pages et celles de commun/ a la meme adresse : un module de
 commun/ s'importe comme s'il etait dans le dossier du programme ("./carte.js").
 """
+import gzip
 from pathlib import Path
 
-from starlette.requests import Request
+from starlette.concurrency import run_in_threadpool
+from starlette.datastructures import Headers
 from starlette.responses import FileResponse, Response
 from starlette.staticfiles import StaticFiles
 from starlette.types import Scope
@@ -20,6 +22,12 @@ TYPES = {
     ".md": "text/plain; charset=utf-8", ".glb": "model/gltf-binary",
 }
 SANS_CACHE = {".html", ".js", ".mjs", ".css", ".glb"}   # une mise a jour se voit tout de suite
+COMPRESSIBLES = {".html", ".js", ".mjs", ".css", ".json", ".svg", ".pbf", ".glb"}
+CACHE_LONG = "public, max-age=86400"      # lib/ : bibliotheques, changent rarement
+
+
+def accepte_gzip(entetes: Headers) -> bool:
+    return "gzip" in entetes.get("accept-encoding", "").lower()
 
 
 def entetes_page(chemin: Path, response: Response) -> Response:
@@ -32,29 +40,36 @@ def entetes_page(chemin: Path, response: Response) -> Response:
 
 
 class Pages(StaticFiles):
-    """Fichiers fixes d'un dossier de pages, puis de commun/ (le premier trouve gagne)."""
+    """Fichiers fixes d'un dossier de pages, puis de commun/ (le premier trouve gagne),
+    compresses une seule fois puis gardes en memoire."""
 
     def __init__(self, dossier: Path) -> None:
         super().__init__(directory=dossier)
         self.all_directories = [dossier, COMMUN]
+        self._comprimes: dict[str, tuple[str, bytes]] = {}      # chemin -> (etag, octets)
+
+    def _comprimer(self, chemin: str, etag: str) -> bytes:
+        garde = self._comprimes.get(chemin)
+        if garde is None or garde[0] != etag:
+            garde = self._comprimes[chemin] = (etag, gzip.compress(Path(chemin).read_bytes(), 9))
+        return garde[1]
+
+    async def get_response(self, path: str, scope: Scope) -> Response:
+        reponse = await super().get_response(path, scope)
+        if path.replace("\\", "/").startswith("lib/") and reponse.status_code in (200, 304):
+            reponse.headers["cache-control"] = CACHE_LONG
+        if (not isinstance(reponse, FileResponse) or reponse.status_code != 200
+                or Path(reponse.path).suffix.lower() not in COMPRESSIBLES):
+            return reponse
+        reponse.headers["vary"] = "Accept-Encoding"
+        if not accepte_gzip(Headers(scope=scope)):
+            return reponse
+        corps = await run_in_threadpool(self._comprimer, str(reponse.path), reponse.headers["etag"])
+        entetes = {nom: reponse.headers[nom] for nom in
+                   ("content-type", "cache-control", "etag", "last-modified", "vary")
+                   if nom in reponse.headers}
+        return Response(corps, headers={**entetes, "content-encoding": "gzip"})
 
     def file_response(self, full_path, stat_result, scope: Scope, status_code: int = 200):
         return entetes_page(Path(full_path),
                             super().file_response(full_path, stat_result, scope, status_code))
-
-
-def fichier_carte(dossier_donnees: Path, nom: str) -> Path | None:
-    """Fichier de <donnees>/carte/, ou None. Nom simple seulement : ni separateur, ni point
-    initial."""
-    if not nom or nom.startswith(".") or "/" in nom or "\\" in nom or "\x00" in nom:
-        return None
-    chemin = dossier_donnees / "carte" / nom
-    return chemin if chemin.is_file() else None
-
-
-async def route_carte(request: Request) -> Response:
-    """Sert un fichier de carte (PMTiles) ; FileResponse gere les requetes Range."""
-    chemin = fichier_carte(request.app.state.cfg.dossier_donnees, request.path_params["fichier"])
-    if chemin is None:
-        return Response(status_code=404)
-    return FileResponse(chemin, media_type="application/octet-stream")

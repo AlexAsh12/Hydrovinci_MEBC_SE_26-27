@@ -9,9 +9,11 @@ from pathlib import Path
 import httpx
 import pytest
 from starlette.requests import Request
+from starlette.responses import FileResponse
+from starlette.routing import Route
 from starlette.testclient import TestClient
 
-from hydro_serveur import public
+from hydro_serveur import pmtiles, public
 from hydro_serveur.config import ErreurConfig, charger_site
 from hydro_serveur.local import Canal, adresse_reelle, ouvrir_serveur
 from hydro_serveur.site import direct as mod_direct, rejeu
@@ -397,22 +399,22 @@ def test_direct_hors_du_debit_total():
 
 def test_lecteurs_lents_comptes_jusqu_au_bout(tmp_path):
     """Un visiteur qui ne lit pas ses reponses n'occupe que ses propres places."""
-    (tmp_path / "carte").mkdir()
-    (tmp_path / "carte" / "zones.pmtiles").write_bytes(bytes(3_900_000))
+    (tmp_path / "gros.bin").write_bytes(bytes(8_000_000))
 
     async def scenario():
         app = creer_app(*_base(tmp_path), limites=Limites("X-Forwarded-For", reponses=4))
+        app.router.routes.insert(0, Route("/gros", lambda _: FileResponse(tmp_path / "gros.bin")))
         serveur = creer_serveur(app, _config(tmp_path)[1])
         serveur.config.port = 0
         tache = asyncio.create_task(serveur.serve())
         await attendre(lambda: serveur.started, 5)
         port = serveur.servers[0].sockets[0].getsockname()[1]
         ouvertes = []
-        for chemin in ["/carte/zones.pmtiles"] * 4:
+        for _ in range(4):
             _, w = cnx = await asyncio.open_connection("127.0.0.1", port, limit=1000)
             ouvertes.append(cnx)
-            w.write(f"GET {chemin} HTTP/1.1\r\nHost: x\r\nX-Forwarded-For: 1.1.1.1\r\n"
-                    "Range: bytes=0-3899999\r\n\r\n".encode())
+            w.write("GET /gros HTTP/1.1\r\nHost: x\r\nX-Forwarded-For: 1.1.1.1\r\n\r\n"
+                    .encode())
         await attendre(lambda: app.state.limites._reponses == {"1.1.1.1": 4})
         async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", timeout=5) as c:
             r = await c.get("/", headers={"X-Forwarded-For": "1.1.1.1"})
@@ -540,17 +542,18 @@ def test_page_sans_script_en_ligne_ni_adresse_exterieure():
                 assert attribut not in texte, (f.name, attribut)
 
 
-def test_carte_par_morceaux_non_compressee(tmp_path):
+def test_carte_du_site(tmp_path):
+    """Tuiles gardees par le navigateur, avec les memes en-tetes de securite que les pages."""
     (tmp_path / "carte").mkdir()
-    (tmp_path / "carte" / "relief.pmtiles").write_bytes(bytes(5000))
+    (tmp_path / "carte" / "fond.pmtiles").write_bytes(pmtiles.ecrire(
+        {(0, 0, 0): gzip.compress(b"monde")}, (7, 43, 8, 44), {}, sorte=pmtiles.MVT,
+        compression=pmtiles.GZIP))
     with _client(tmp_path) as c:
-        r = c.get("/carte/relief.pmtiles", headers={"Range": "bytes=0-99", "Accept-Encoding": "gzip"})
-        assert r.status_code == 206 and len(r.content) == 100
-        assert "content-encoding" not in r.headers
-        for plage in (None, "bytes=0-", "bytes=-5", "bytes=0-9999999", "bytes=5-1", "bytes=0-1,3-4"):
-            r = c.get("/carte/relief.pmtiles", headers={"Range": plage} if plage else {})
-            assert r.status_code == 416, plage
-        assert c.get("/carte/absent.pmtiles", headers={"Range": "bytes=0-0"}).status_code == 404
+        version = c.get("/carte/index.json").json()["fond"]["version"]
+        r = c.get(f"/carte/fond/{version}/0/0/0")
+        assert r.content == b"monde" and "immutable" in r.headers["cache-control"]
+        assert "default-src 'none'" in r.headers["content-security-policy"]
+        assert c.get("/carte/fond.pmtiles").status_code == 404      # jamais le fichier entier
 
 
 def test_aucune_donnee_d_energie(tmp_path):

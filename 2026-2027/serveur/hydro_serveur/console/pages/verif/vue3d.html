@@ -22,7 +22,8 @@
 <div id="carte" class="carte"></div>
 <script type="module">
   import { creerCarte } from "../carte.js";
-  const LIEUX = { monaco: [43.7360, 7.4330], come: [45.9900, 9.2560], nanterre: [48.9050, 2.2130] };
+  const LIEUX = { monaco: [43.7360, 7.4330], come: [45.9900, 9.2560], nanterre: [48.9050, 2.2130],
+    paris: [48.8350, 2.3870] };
   const formulaire = document.getElementById("reglages");
   for (const l in LIEUX) formulaire.lieu.add(new Option(l, l));
   const demande = new URLSearchParams(location.search);

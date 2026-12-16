@@ -33,39 +33,30 @@ importe). Trois petits fichiers de three.js ont une ligne d'import modifiée, d�
 
 ## 2. Fonds de carte et relief
 
-Trois fichiers, trop gros pour git. Ce sont des données, pas des programmes.
+Deux fichiers, trop gros pour git. Ce sont des données, pas des programmes.
 
 | Fichier | Contenu | Fabriqué par |
 |---|---|---|
-| `monde.pmtiles` | le monde, de loin | `carte/preparer_carte.sh` |
-| `zones.pmtiles` | Monaco, Côme, Nanterre, de près | `carte/preparer_carte.sh` |
-| `relief.pmtiles` | les montagnes de la vue 3D | `carte/preparer_relief.py` |
+| `fond.pmtiles` (75 Mo) | le monde de loin ; Monaco, Côme, Paris et Nanterre de près | `carte/preparer_carte.py` |
+| `relief.pmtiles` (10 Mo) | les montagnes de la vue 3D | `carte/preparer_relief.py` |
 
-Relief : Python suffit, rien d'autre à télécharger.
+Python suffit, rien d'autre à télécharger. Les lieux se choisissent dans `carte/zones.conf`.
 
 ```powershell
+.venv\Scripts\python.exe carte\preparer_carte.py C:\cartes
 .venv\Scripts\python.exe carte\preparer_relief.py C:\cartes
-```
-
-Monde et zones : il faut l'outil `pmtiles`, à prendre sur la page officielle
-<https://github.com/protomaps/go-pmtiles/releases> (fichier Windows x86_64). Comparer son
-empreinte (`Get-FileHash`) à celle que GitHub affiche à côté du fichier, l'extraire dans
-`C:\cartes`, puis dans Git Bash :
-
-```bash
-./carte/preparer_carte.sh /c/cartes/pmtiles.exe /c/cartes
 ```
 
 Copier les fichiers sur la Pi :
 
 ```powershell
-scp C:\cartes\monde.pmtiles C:\cartes\zones.pmtiles C:\cartes\relief.pmtiles hydrovinci@<pi>:/tmp/
+scp C:\cartes\fond.pmtiles C:\cartes\relief.pmtiles hydrovinci@<pi>:/tmp/
 ```
 
-puis, sur la Pi :
+puis, sur la Pi (pas besoin de redémarrer les services) :
 
 ```bash
-sudo install -m 0644 -o root -g root /tmp/{monde,zones,relief}.pmtiles /var/lib/hydro-serveur/carte/
+sudo install -m 0644 -o root -g root /tmp/{fond,relief}.pmtiles /var/lib/hydro-serveur/carte/
 ```
 
 Sans ces fichiers tout marche quand même : fond uni, et 3D sans montagnes.

@@ -503,9 +503,9 @@ echo
 echo "Premiere passkey : creer l'invitation du premier membre (code a usage unique) :"
 echo "  sudo -u hydro-console env PYTHONPATH=/opt/hydro-serveur /opt/hydro-serveur/venv/bin/python -m hydro_serveur.console.invitation --config $CONF --nom <prenom>"
 echo
-for nom in monde zones relief; do
+for nom in fond relief; do
     if [ ! -f "$D/carte/$nom.pmtiles" ]; then
-        echo "A FAIRE : $D/carte/$nom.pmtiles absent (fond uni sans monde et zones, 3D plate sans"
+        echo "A FAIRE : $D/carte/$nom.pmtiles absent (carte unie sans fond, 3D plate sans"
         echo "  relief). Le fabriquer ou le copier : INSTALLATION.md"
     fi
 done

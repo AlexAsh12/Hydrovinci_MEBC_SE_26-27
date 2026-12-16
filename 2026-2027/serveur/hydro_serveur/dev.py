@@ -38,7 +38,7 @@ journal = logging.getLogger(__name__)
 
 HOTE = "127.0.0.1"
 LOCAL = f"tcp:{HOTE}:0"
-FICHIERS_CARTE = ("monde.pmtiles", "zones.pmtiles", "relief.pmtiles")
+FICHIERS_CARTE = ("fond.pmtiles", "relief.pmtiles")
 MESSAGES_PRETS = ("Rentre au ponton", "Ralentis", "Tout va bien ?")
 DELAI_DEMARRAGE_S = 10.0
 DELAI_ARRET_S = 10.0
@@ -288,7 +288,7 @@ def main(argv: list[str] | None = None) -> int:
                                 description="Bateau simule, collecteur, console et site (PC de dev)")
     p.add_argument("--fichier", type=Path, help="boite noire a rejouer (sinon demonstration)")
     p.add_argument("--vitesse", type=float, default=1.0, help="vitesse de lecture (1 = reel)")
-    p.add_argument("--carte", type=Path, help="dossier avec monde.pmtiles et zones.pmtiles")
+    p.add_argument("--carte", type=Path, help="dossier avec fond.pmtiles et relief.pmtiles")
     p.add_argument("--port", type=int, default=8081)
     p.add_argument("--port-site", type=int, default=8082)
     args = p.parse_args(argv)

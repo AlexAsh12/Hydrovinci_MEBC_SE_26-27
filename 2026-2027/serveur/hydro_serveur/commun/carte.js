@@ -20,14 +20,13 @@
  * 3D : vue inclinee, relief, batiments en volume, bateau 3D (bateau3d.js). La camera reste
  * derriere le bateau ; la tourner a la main la libere, "Centrer" la remet derriere. Si la 3D
  * ne demarre pas, retour en 2D avec un message.
- * Fichiers, servis par le programme lui-meme : <donnees>/carte/monde.pmtiles (petits zooms),
- * zones.pmtiles (zones de course et d'essai, par-dessus) et relief.pmtiles (3D). Sans eux :
- * un fond uni ou plat, le bateau et sa trace. Aucune requete vers l'exterieur.
+ * Donnees, servies tuile par tuile par le programme lui-meme (hydro_serveur/cartes.py) :
+ * <donnees>/carte/fond.pmtiles et relief.pmtiles (3D). Sans eux : un fond uni ou plat, le bateau
+ * et sa trace. Aucune requete vers l'exterieur.
  */
 import * as maplibregl from "./lib/maplibre-gl.mjs";
 import { ecartCap } from "./horloge.js";
 
-const FICHIERS = ["monde", "zones"];          // dans cet ordre : zones par-dessus monde
 const VUE_INITIALE = { center: [7.4246, 43.7384], zoom: 11 };   // Monaco
 const ZOOM_ATTENTE_3D = 14.2;       // sans bateau : la ville et la mer
 const ZOOM_BATEAU = 15;
@@ -39,6 +38,10 @@ const CIEL = { "sky-color": "#6fb2ee", "horizon-color": "#e3f0fa", "fog-color": 
   "sky-horizon-blend": 0.6, "horizon-fog-blend": 0.6, "fog-ground-blend": 0.85 };
 // En 3D, la carte sert de decor : mer et terre plus soutenues que sur le fond clair
 const COULEURS_3D = { water: "#3c8dc0", earth: "#dde2d0" };
+const RAYON_DEGAGE_M = 60;           // 3D : pas de batiment entre le bateau et la camera
+const PAS_DEGAGE_M = 20;             // deplacement du bateau avant de le refaire
+const BATIMENTS = ["in", ["get", "kind"], ["literal", ["building", "building_part"]]];
+const FINESSE_MAX = 2;               // pixels par point : au-dela, cher et invisible
 const CONSTANTE_CAMERA_MS = 900;     // la camera tourne avec le bateau, en douceur
 const DUREE_MESSAGE_MS = 8000;
 const ATTRIBUTION = '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>';
@@ -61,14 +64,18 @@ function chargerScript(src) {
   return scripts.get(src);
 }
 
-/* Protocole pmtiles:// de MapLibre, pose une fois pour toutes les cartes */
-let protocole = null;
-async function poserProtocole() {
-  await chargerScript("lib/pmtiles.js");
-  if (!protocole) {
-    protocole = new window.pmtiles.Protocol();
-    maplibregl.addProtocol("pmtiles", protocole.tile);
-  }
+/* Ce que le serveur a comme cartes : { fond: { version, zoom_max, bornes... }, relief: ... } */
+let cartes = null;
+function lireCartes() {
+  cartes ??= fetch("/carte/index.json", { cache: "no-cache" })
+    .then((r) => { if (!r.ok) throw new Error("cartes : " + r.status); return r.json(); })
+    .catch((e) => { cartes = null; console.warn(e); return {}; });
+  return cartes;
+}
+/* MapLibre veut des adresses completes */
+function sourceTuiles(nom, { version, zoom_max, bornes }) {
+  return { tiles: [`${location.origin}/carte/${nom}/${version}/{z}/{x}/{y}`], maxzoom: zoom_max,
+    bounds: bornes };
 }
 
 function lireChoix(cle, defaut) {
@@ -82,21 +89,9 @@ function garderChoix(cle, mode) {
   try { if (cle) localStorage.setItem(cle, mode); } catch { /* idem */ }
 }
 
-/* GET d'un octet : HEAD n'est pas un GET, la garde d'origine de la console le refuse */
-async function existe(url) {
-  try {
-    const r = await fetch(url, { headers: { Range: "bytes=0-0" }, cache: "no-store" });
-    if (r.body) await r.body.cancel();
-    return r.ok;
-  } catch {
-    return false;
-  }
-}
-
-/* Style : un fond, puis les couches Protomaps de chaque fichier present (memes couches,
- * prefixees par la source ; le fond de chaque fichier est remplace par le notre) */
+/* Style : un fond, puis les couches Protomaps (leur fond a elles est remplace par le notre) */
 async function creerStyle() {
-  const origine = location.origin;   // MapLibre veut des adresses completes
+  const origine = location.origin;
   const style = {
     version: 8,
     glyphs: origine + "/lib/fonts/{fontstack}/{range}.pbf",
@@ -104,21 +99,15 @@ async function creerStyle() {
     sources: {},
     layers: [{ id: "fond", type: "background", paint: { "background-color": FOND_UNI } }],
   };
-  const presents = [];
-  for (const nom of FICHIERS) {
-    if (await existe(`/carte/${nom}.pmtiles`)) presents.push(nom);
-  }
-  if (!presents.length) return style;
-  await Promise.all([poserProtocole(), chargerScript("lib/basemaps.js")]);
+  const [{ fond }] = await Promise.all([lireCartes(), chargerScript("lib/basemaps.js")]);
+  if (!fond) return style;
   const saveur = window.basemaps.namedFlavor("light");
   style.layers[0].paint["background-color"] = saveur.background;
-  for (const nom of presents) {
-    style.sources[nom] = { type: "vector", url: `pmtiles://${origine}/carte/${nom}.pmtiles`,
-      attribution: ATTRIBUTION };
-    for (const couche of window.basemaps.layers(nom, saveur, { lang: "fr" })) {
-      if (couche.type !== "background") style.layers.push({ ...couche, id: nom + "-" + couche.id });
-    }
-  }
+  // sparse : la ou le detail manque, MapLibre agrandit la tuile du dessus
+  style.sources.fond = { type: "vector", sparse: true, attribution: ATTRIBUTION,
+    ...sourceTuiles("fond", fond) };
+  style.layers.push(...window.basemaps.layers("fond", saveur, { lang: "fr" })
+    .filter((c) => c.type !== "background"));
   return style;
 }
 
@@ -176,10 +165,13 @@ export function creerCarte(conteneur, { defaut = "2d", cle = null, surMode = nul
   let aCadrer = null;         // points a montrer des que la carte est prete
   let mode = "2d";
   let bateau3d = null;        // cree au premier passage en 3D
+  let chargement3d = null;    // sa promesse
+  let decor = false;          // couches de la 3D ajoutees au style
   let couches3d = [];         // couches du style montrees en 3D seulement
   let aplats = [];            // [couche, couleur en 2D, couleur en 3D]
   let etiquettes2d = [];      // noms de rues, commerces... : illisibles en vue inclinee
-  let relief = false;         // relief.pmtiles present
+  let degage = null;          // centre du cercle sans batiments, et s'il en a retire
+  let relief = false;         // le serveur a le relief
   let derriere = true;        // 3D : camera derriere le bateau
   let geste = false;          // l'utilisateur zoome ou tourne : ne pas lui reprendre la camera
   let dernierCadre = 0;
@@ -239,7 +231,7 @@ export function creerCarte(conteneur, { defaut = "2d", cle = null, surMode = nul
       bateau3d?.perdu(perdu);
     }
     if (en3d) {
-      if (position) bateau3d.placer(position, attitude);
+      if (position) { degagerBateau(); bateau3d?.placer(position, attitude); }
       carte.triggerRepaint();
     }
     if (!traceAJour) {
@@ -258,7 +250,15 @@ export function creerCarte(conteneur, { defaut = "2d", cle = null, surMode = nul
     }
   }
 
+  /* three.js et le modele : longs a venir, demandes des que la 3D est voulue */
+  function chargerBateau3d() {
+    chargement3d ??= import("./bateau3d.js").then((m) => m.creerBateau3d());
+    chargement3d.catch(() => { chargement3d = null; });
+    return chargement3d;
+  }
+
   (async () => {
+    if (lireChoix(cle, defaut) === "3d") chargerBateau3d();
     let style;
     try {
       style = await creerStyle();
@@ -269,6 +269,9 @@ export function creerCarte(conteneur, { defaut = "2d", cle = null, surMode = nul
     try {
       carte = new maplibregl.Map({
         container: conteneur, style, ...VUE_INITIALE,
+        ...(position ? { center: [position.lon, position.lat] } : {}),
+        pixelRatio: Math.min(window.devicePixelRatio || 1, FINESSE_MAX),
+        refreshExpiredTiles: false, fadeDuration: 100,
         attributionControl: { compact: true },
         dragRotate: false, touchPitch: false, maxPitch: 0,
       });
@@ -305,7 +308,8 @@ export function creerCarte(conteneur, { defaut = "2d", cle = null, surMode = nul
       if (!chargee) return;
       if (carte.style?._loaded) reprendre(); else carte.once("style.load", reprendre);
     });
-    carte.on("load", () => {
+    // style.load et non load : la trace et la 3D n'attendent pas les tuiles
+    carte.once("style.load", () => {
       chargee = true;
       // maxzoom : avec la valeur par defaut (18), MapLibre laisse l'ancienne trace sur le
       // relief aux zooms plus forts (son cache ne reconnait pas les tuiles agrandies)
@@ -329,7 +333,7 @@ export function creerCarte(conteneur, { defaut = "2d", cle = null, surMode = nul
     if (bateau3d && !carte.getLayer("bateau-3d")) carte.addLayer(bateau3d.couche);
     prete = true;
     traceAJour = completeAJour = false;
-    if (bateau3d) regler(mode === "3d", false);
+    if (decor) regler(mode === "3d", false);
     appliquer();
   }
 
@@ -337,16 +341,16 @@ export function creerCarte(conteneur, { defaut = "2d", cle = null, surMode = nul
 
   /* Relief, ombrage et batiments en volume : ajoutes au premier passage en 3D, puis montres
    * ou caches */
-  async function preparer3d() {
-    const { creerBateau3d } = await import("./bateau3d.js");
-    const nouveau = await creerBateau3d();
+  async function preparerDecor() {
+    const { relief: donnees } = await lireCartes();
+    if (!prete) throw new Error("contexte WebGL perdu");
     const ids = [];
     const couches = carte.getStyle().layers;
-    relief = await existe("/carte/relief.pmtiles");
+    relief = !!donnees;
     if (relief) {
-      await poserProtocole();
-      const source = { type: "raster-dem", url: `pmtiles://${location.origin}/carte/relief.pmtiles`,
-        encoding: "terrarium", tileSize: 256, attribution: ATTRIBUTION_RELIEF };
+      // tileSize double : quatre fois moins de tuiles, pour un relief aussi net a l'oeil
+      const source = { type: "raster-dem", encoding: "terrarium", tileSize: 512,
+        attribution: ATTRIBUTION_RELIEF, ...sourceTuiles("relief", donnees) };
       carte.addSource("relief", source);
       carte.addSource("relief-ombre", source);         // conseil de MapLibre : une source par usage
       const eau = couches.find((c) => c["source-layer"] === "water");
@@ -356,11 +360,11 @@ export function creerCarte(conteneur, { defaut = "2d", cle = null, surMode = nul
       eau ? eau.id : "trace-complete");
       ids.push("relief-ombre");
     }
-    if (carte.getSource("zones")) {
+    if (carte.getSource("fond")) {
       const etiquettes = couches.find((c) => c.type === "symbol");
-      carte.addLayer({ id: "batiments-3d", type: "fill-extrusion", source: "zones",
-        "source-layer": "buildings", minzoom: 13, layout: { visibility: "none" },
-        filter: ["in", ["get", "kind"], ["literal", ["building", "building_part"]]],
+      carte.addLayer({ id: "batiments-3d", type: "fill-extrusion", source: "fond",
+        "source-layer": "buildings", minzoom: 14, layout: { visibility: "none" },
+        filter: BATIMENTS,
         paint: { "fill-extrusion-color": "#fffaf0", "fill-extrusion-opacity": 0.95,
           "fill-extrusion-height": ["coalesce", ["get", "height"], 9],
           "fill-extrusion-base": ["coalesce", ["get", "min_height"], 0] } },
@@ -370,10 +374,33 @@ export function creerCarte(conteneur, { defaut = "2d", cle = null, surMode = nul
     aplats = couches.filter((c) => c.type === "fill" && COULEURS_3D[c["source-layer"]])
       .map((c) => [c.id, c.paint["fill-color"], COULEURS_3D[c["source-layer"]]]);
     etiquettes2d = couches.filter((c) => c.type === "symbol" && !/places/.test(c.id)).map((c) => c.id);
+    couches3d = ids;
+    decor = true;
+  }
+
+  /* Batiments effaces autour du bateau : pres d'un quai ou en ville, ils le cacheraient. Le
+   * filtre fait relire les tuiles : change seulement s'il y a des batiments a cet endroit. */
+  function degagerBateau() {
+    if (!couches3d.includes("batiments-3d")) return;
+    const ici = new maplibregl.LngLat(position.lon, position.lat);
+    const ecart = degage ? degage.centre.distanceTo(ici) : Infinity;
+    if (ecart < PAS_DEGAGE_M) return;
+    const distance = ["distance", { type: "Point", coordinates: ici.toArray() }];
+    const proches = carte.querySourceFeatures("fond", { sourceLayer: "buildings",
+      filter: ["<", distance, RAYON_DEGAGE_M] }).length > 0;
+    // loin de l'ancien cercle, les tuiles d'ici ne sont pas encore lues : on ne sait pas
+    if (proches || ecart > 10 * RAYON_DEGAGE_M || degage.actif) {
+      carte.setFilter("batiments-3d", ["all", BATIMENTS, [">", distance, RAYON_DEGAGE_M]]);
+    }
+    degage = { centre: ici, actif: proches };
+  }
+
+  async function poserBateau3d() {
+    const nouveau = await chargerBateau3d();
     if (!prete) throw new Error("contexte WebGL perdu");
     carte.addLayer(nouveau.couche);
     nouveau.perdu(perdu);
-    couches3d = ids;
+    nouveau.montrer(true);
     bateau3d = nouveau;
   }
 
@@ -421,9 +448,13 @@ export function creerCarte(conteneur, { defaut = "2d", cle = null, surMode = nul
     changement = true;
     commandes.montrer(voulu, true);
     try {
-      if (voulu === "3d" && !bateau3d) await preparer3d();
+      if (voulu === "3d" && !decor) await preparerDecor();
       mode = voulu;
       regler(voulu === "3d");
+      if (voulu === "3d" && !bateau3d) {       // le paysage se charge pendant ce temps
+        appliquer();
+        await poserBateau3d();
+      }
     } catch (e) {
       console.warn("carte : 3D indisponible", e);
       mode = "2d";

@@ -32,12 +32,13 @@ def test_page_servie(tmp_path):
 
 
 def test_pages_fixes(tmp_path):
-    """R13 : pages/ servi hors /api, sans session, types explicites, sans cache."""
+    """R13 : pages/ servi hors /api, sans session, types explicites ; seules les bibliotheques
+    sont gardees par le navigateur."""
     with TestClient(_app(tmp_path), base_url="http://localhost") as c:
         r = c.get("/lib/maplibre-gl.mjs")
         assert r.status_code == 200
         assert r.headers["content-type"].startswith("text/javascript")
-        assert r.headers["cache-control"] == "no-cache"
+        assert r.headers["cache-control"] == "public, max-age=86400"
         r = c.get("/lib/fonts/Noto%20Sans%20Regular/0-255.pbf")
         assert r.status_code == 200
         assert r.headers["content-type"] == "application/x-protobuf"
@@ -102,7 +103,7 @@ def test_pages_chemin(tmp_path):
             assert c.get(url).status_code == 404, url
         assert c.get("/api/etat").status_code == 401
         assert c.get("/api/inconnue").status_code == 401   # pas de page servie sous /api
-        assert c.get("/carte/monde.pmtiles").status_code == 404
+        assert c.get("/carte/fond.pmtiles").status_code == 404
         assert c.post("/index.html", headers={"Origin": "http://localhost:8081"}).status_code == 405
 
 

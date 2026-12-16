@@ -5,7 +5,7 @@ import math
 
 import httpx
 
-from hydro_serveur import dev, evenements
+from hydro_serveur import dev, evenements, pmtiles
 from hydro_serveur.commande import envoyer
 from outils import boite_synthetique, ecrire_boite
 
@@ -102,15 +102,15 @@ def test_dev_fichier(tmp_path):
 
 def test_dev_carte(tmp_path):
     (tmp_path / "carte").mkdir()
-    (tmp_path / "carte" / "monde.pmtiles").write_bytes(b"monde")
-    (tmp_path / "carte" / "zones.pmtiles").write_bytes(b"zones")
+    (tmp_path / "carte" / "fond.pmtiles").write_bytes(pmtiles.ecrire(
+        {(0, 0, 0): b"monde"}, (7, 43, 8, 44), {}, sorte=pmtiles.MVT, compression=pmtiles.AUCUNE))
 
     async def scenario():
         d = await dev.demarrer(port=0, carte=tmp_path / "carte")
         try:
             async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{d.port}", timeout=5) as c:
-                assert (await c.get("/carte/monde.pmtiles")).content == b"monde"
-                assert (await c.get("/carte/zones.pmtiles")).content == b"zones"
+                assert list((await c.get("/carte/index.json")).json()) == ["fond"]
+                assert (await c.get("/carte/fond/v/0/0/0")).content == b"monde"
         finally:
             await d.arreter()
     lancer(scenario())

@@ -26,7 +26,8 @@ TABLES = {
 # nom, lat_sud, lat_nord, lon_ouest, lon_est
 LIEUX = (("Monaco", 43.60, 43.86, 7.25, 7.60),
          ("Lac de Côme", 45.70, 46.28, 8.95, 9.60),
-         ("Nanterre", 48.84, 48.97, 2.08, 2.30))
+         ("Nanterre", 48.84, 48.97, 2.08, 2.225),
+         ("Paris", 48.81, 48.905, 2.225, 2.475))
 _SORTIES = "SELECT id, debut_ms, fin_ms, nom, distance_m, vmax_ms FROM sorties"
 
 
