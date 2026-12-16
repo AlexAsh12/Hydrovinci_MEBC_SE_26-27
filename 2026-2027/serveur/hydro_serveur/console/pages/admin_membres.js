@@ -13,7 +13,6 @@ let racine = null;
 const ERREURS = {
   "nom": "Nom invalide (1 à 40 signes imprimables).",
   "nom deja pris": "Ce nom est déjà celui d'un membre (actif ou retiré).",
-  "invitation en attente": "Une invitation est déjà en attente pour ce nom.",
   "soi": "Vous ne pouvez pas vous retirer vous-même.",
   "membre": "Membre inconnu.",
   "requete": "Requête invalide.",
@@ -97,7 +96,9 @@ async function inviter(nom, champ) {
     // et le code doit etre montre meme si l'on a quitte la section entre-temps
     const r = await api("/api/membres/invitation", { corps: { nom } });
     champ.value = "";
-    if (vie.actuel(g)) dire(etat(), `Invitation créée pour ${nom}.`);
+    if (vie.actuel(g)) {
+      dire(etat(), `Invitation créée pour ${nom}.` + (r.remplace ? " Elle remplace celle en attente : l'ancien code ne vaut plus rien." : ""));
+    }
     montrerCode(nom, r.code);
   } catch (e) {
     if (!vie.actuel(g) || erreurSession(e)) return;

@@ -355,15 +355,29 @@ def test_invitation_console_pour_un_nom_pris_entre_temps(tmp_path):
         jeton_a = _inscrire(c, _inviter(chemin, "Alice", horloge()), Authentificateur()).json()["jeton"]
         jeton_b = _inscrire(c, _inviter(chemin, "Bob", horloge()), Authentificateur()).json()["jeton"]
         r = c.post("/api/membres/invitation", headers=_auth(jeton_a), json={"nom": "Zoe"})
-        assert r.status_code == 200
-        code1 = r.json()["code"]
-        # une invitation est deja en attente pour Zoe : la console n'en refait pas
+        assert r.status_code == 200 and r.json()["remplace"] is False
+        perdus = [r.json()["code"]]
+        # code perdu : une nouvelle invitation pour Zoe remplace celle en attente
         r = c.post("/api/membres/invitation", headers=_auth(jeton_a), json={"nom": "Zoe"})
-        assert r.status_code == 409 and r.json() == {"erreur": "invitation en attente"}
+        assert r.status_code == 200 and r.json()["remplace"] is True
+        perdus.append(r.json()["code"])
         r = c.post("/api/membres/invitation", headers=_auth(jeton_b), json={"nom": "Zoe"})
-        assert r.status_code == 409
+        assert r.status_code == 200 and r.json()["remplace"] is True
+        code1 = r.json()["code"]
+        assert code1 not in perdus
+        for perdu in perdus:                               # les anciens codes ne valent plus rien
+            assert _inscrire(c, perdu, Authentificateur()).status_code == 403
+        conn = _base(chemin)
+        try:
+            assert conn.execute("SELECT COUNT(*) FROM invitations WHERE nom = 'Zoe'"
+                                " AND utilise_ms IS NULL").fetchone()[0] == 1
+            details = [l["detail"] for l in base_console.journal(conn) if l["action"] == "invitation"]
+            assert details[:3] == [{"nom": "Zoe", "remplace": True}, {"nom": "Zoe", "remplace": True},
+                                   {"nom": "Zoe", "remplace": False}]
+        finally:
+            conn.close()
 
-        # scenario de la revue : deux codes de la console pour Zoe (comme avant le 409)
+        # scenario de la revue : deux codes de la console pour Zoe (avant le remplacement)
         conn = _base(chemin)
         try:
             code2 = creer_invitation(conn, "Zoe", horloge(), par_membre_id=_ids(c, jeton_a)["Alice"])

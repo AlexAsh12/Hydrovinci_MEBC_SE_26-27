@@ -375,14 +375,17 @@ class Acces:
         if conn.execute("SELECT 1 FROM membres WHERE nom = ?", (nom,)).fetchone() is not None:
             return _erreur("nom deja pris", 409)
         maintenant = self.maintenant()
-        if conn.execute("SELECT 1 FROM invitations WHERE nom = ? AND utilise_ms IS NULL"
-                        " AND expire_ms > ?", (nom, maintenant)).fetchone() is not None:
-            return _erreur("invitation en attente", 409)
-        code = creer_invitation(conn, nom, maintenant,
-                                par_membre_id=request.state.membre["membre_id"])
+        # code perdu : la nouvelle invitation remplace celle en attente pour ce nom (le
+        # nom n'est pas celui d'un membre, toutes menent donc au meme nouveau membre)
+        with conn:
+            remplace = conn.execute(
+                "DELETE FROM invitations WHERE nom = ? AND utilise_ms IS NULL AND expire_ms > ?",
+                (nom, maintenant)).rowcount > 0
+            code = creer_invitation(conn, nom, maintenant,
+                                    par_membre_id=request.state.membre["membre_id"])
         journaliser(conn, request.state.membre["nom"], _tailscale(request), "invitation",
-                    {"nom": nom})
-        return JSONResponse({"code": code})
+                    {"nom": nom, "remplace": remplace})
+        return JSONResponse({"code": code, "remplace": remplace})
 
     async def retirer(self, request: Request) -> JSONResponse:
         corps = await _corps(request) or {}
