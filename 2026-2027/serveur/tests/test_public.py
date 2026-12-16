@@ -84,6 +84,13 @@ def test_sans_ts_entier_et_gps_incomplets():
     assert f.filtrer({"t": "liaison", "ts": 1, "connecte": True, "dernier_ms": 5, "ip": "x"}) == [
         {"t": "liaison", "ts": 1, "connecte": True, "dernier_ms": 5}]
     assert f.filtrer({"t": "direct", "ts": 1, "allume": True, "x": 1}) == [{"t": "direct", "ts": 1, "allume": True}]
+    assert f.filtrer({"t": "direct", "ts": 5, "allume": True, "depuis_ms": 2}) == [
+        {"t": "direct", "ts": 5, "allume": True, "depuis_ms": 2}]
+    assert f.filtrer({"t": "direct", "ts": 5, "allume": False, "depuis_ms": 2}) == [
+        {"t": "direct", "ts": 5, "allume": False}]
+    for mauvais in ("2", True, -1, 1.5, None):
+        assert "depuis_ms" not in f.filtrer(
+            {"t": "direct", "ts": 5, "allume": True, "depuis_ms": mauvais})[0]
 
 
 MAUVAIS = [{"soc": 800, "mv": 12000}, [1], "x", True, float("nan"), float("inf")]

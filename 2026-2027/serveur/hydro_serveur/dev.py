@@ -1,11 +1,14 @@
-"""Developpement sur le PC seulement : bateau simule, collecteur et console dans un processus.
+"""Developpement sur le PC seulement : bateau simule, collecteur, console et site public dans
+un seul processus.
 
     python -m hydro_serveur.dev [--fichier BOITE] [--vitesse 1] [--carte DOSSIER] [--port 8081]
+                                [--port-site 8082]
 
 Adresses tcp: sur 127.0.0.1, donnees dans un dossier temporaire efface a l'arret. Sans
 --fichier, une sortie de demonstration (quelques minutes devant le port de Monaco) est
 fabriquee et tourne en boucle. Cree le membre "dev" et une session, puis affiche
-http://localhost:<port>/#jeton=<jeton> : rien de cela n'existe dans l'API de la console.
+http://localhost:<port>/#jeton=<jeton> : rien de cela n'existe dans l'API de la console. Le
+site public ne montre le direct qu'une fois "Direct public" allume dans la console.
 """
 import argparse
 import asyncio
@@ -23,11 +26,13 @@ from pathlib import Path
 
 from . import evenements
 from .collecteur import Collecteur, maintenant_ms
-from .config import Config, ConfigConsole
+from .config import Config, ConfigConsole, ConfigSite
 from .console import acces, base_console
 from .console.__main__ import creer_serveur
 from .console.app import creer_app
 from .simulateur import Simulateur
+from .site import __main__ as site
+from .site.app import creer_app as creer_site
 
 journal = logging.getLogger(__name__)
 
@@ -148,6 +153,9 @@ class Dev:
     collecteur: Collecteur
     serveur: object
     tache_serveur: asyncio.Task
+    port_site: int
+    serveur_site: object
+    tache_site: asyncio.Task
 
     @property
     def url(self) -> str:
@@ -159,14 +167,10 @@ class Dev:
         await asyncio.shield(self.tache_serveur)
 
     async def arreter(self) -> None:
-        """Arrete console, collecteur et bateau simule, puis efface le dossier."""
+        """Arrete console, site, collecteur et bateau simule, puis efface le dossier."""
         try:
-            if not self.tache_serveur.done():
-                direct = getattr(self.serveur.config.app.state, "direct", None)
-                if direct is not None:
-                    direct.arreter()       # sinon les flux ouverts retiennent l'arret
-                self.serveur.should_exit = True
-                await asyncio.wait_for(asyncio.shield(self.tache_serveur), DELAI_ARRET_S)
+            await _arreter_web(self.serveur, self.tache_serveur)
+            await _arreter_web(self.serveur_site, self.tache_site)
         finally:
             try:
                 await self.collecteur.arreter()
@@ -175,13 +179,38 @@ class Dev:
                 shutil.rmtree(self.dossier, ignore_errors=True)
 
 
+async def _lancer_web(serveur, port: int) -> asyncio.Task:
+    """Lance un serveur web et attend qu'il ecoute."""
+    # les signaux restent a asyncio.run (Ctrl+C annule la tache principale, cf. main)
+    serveur.capture_signals = contextlib.nullcontext
+    tache = asyncio.create_task(serveur.serve())
+    fin = asyncio.get_running_loop().time() + DELAI_DEMARRAGE_S
+    while not serveur.started:
+        if tache.done():
+            await tache   # leve l'erreur du serveur s'il y en a une
+            raise OSError(f"le serveur n'a pas demarre (port {port} pris ?)")
+        if asyncio.get_running_loop().time() > fin:
+            raise TimeoutError("le serveur ne demarre pas")
+        await asyncio.sleep(0.02)
+    return tache
+
+
+async def _arreter_web(serveur, tache: asyncio.Task) -> None:
+    if not tache.done():
+        direct = getattr(serveur.config.app.state, "direct", None)
+        if direct is not None:
+            direct.arreter()       # sinon les flux ouverts retiennent l'arret
+        serveur.should_exit = True
+        await asyncio.wait_for(asyncio.shield(tache), DELAI_ARRET_S)
+
+
 async def demarrer(fichier: Path | None = None, vitesse: float = 1.0,
-                   carte: Path | None = None, port: int = 8081) -> Dev:
+                   carte: Path | None = None, port: int = 8081, port_site: int = 0) -> Dev:
     """Lance le tout ; port 0 : un port libre. A arreter par Dev.arreter()."""
     if vitesse <= 0:
         raise ValueError("vitesse : nombre positif attendu")
     dossier = Path(tempfile.mkdtemp(prefix="hydro-dev-"))
-    sim = collecteur = None
+    sim = collecteur = serveur = tache = None
     try:
         source = Path(fichier) if fichier is not None else ecrire_demo(dossier / "demo.jsonl")
         evs = evenements.lire_fichier(source)
@@ -224,31 +253,29 @@ async def demarrer(fichier: Path | None = None, vitesse: float = 1.0,
             conn.close()
 
         serveur = creer_serveur(creer_app(cfg, cfgc), cfgc)
-        # les signaux restent a asyncio.run (Ctrl+C annule la tache principale, cf. main)
-        serveur.capture_signals = contextlib.nullcontext
-        tache = asyncio.create_task(serveur.serve())
-        fin = asyncio.get_running_loop().time() + DELAI_DEMARRAGE_S
-        while not serveur.started:
-            if tache.done():
-                await tache   # leve l'erreur du serveur s'il y en a une
-                raise OSError(f"la console n'a pas demarre (port {port} pris ?)")
-            if asyncio.get_running_loop().time() > fin:
-                raise TimeoutError("la console ne demarre pas")
-            await asyncio.sleep(0.02)
+        tache = await _lancer_web(serveur, port)
+        port_site = port_site or _port_libre()
+        cfgs = ConfigSite(adresse=HOTE, port=port_site, entete_visiteur="X-Forwarded-For")
+        serveur_site = site.creer_serveur(creer_site(cfg, cfgs), cfgs)
+        tache_site = await _lancer_web(serveur_site, port_site)
     except BaseException:
+        if tache is not None:
+            await _arreter_web(serveur, tache)
         if collecteur is not None:
             await collecteur.arreter()
         if sim is not None:
             await sim.arreter()
         shutil.rmtree(dossier, ignore_errors=True)
         raise
-    return Dev(dossier, port, jeton, sim, collecteur, serveur, tache)
+    return Dev(dossier, port, jeton, sim, collecteur, serveur, tache,
+               port_site, serveur_site, tache_site)
 
 
 async def _tourner(args) -> None:
-    d = await demarrer(args.fichier, args.vitesse, args.carte, args.port)
+    d = await demarrer(args.fichier, args.vitesse, args.carte, args.port, args.port_site)
     print(f"Donnees : {d.dossier} (effacees a l'arret)")
     print(f"Console : {d.url}")
+    print(f"Site    : http://localhost:{d.port_site}/")
     print("Ctrl+C pour tout arreter.", flush=True)
     try:
         await d.attendre()
@@ -258,11 +285,12 @@ async def _tourner(args) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="hydro_serveur.dev",
-                                description="Bateau simule, collecteur et console (PC de dev)")
+                                description="Bateau simule, collecteur, console et site (PC de dev)")
     p.add_argument("--fichier", type=Path, help="boite noire a rejouer (sinon demonstration)")
     p.add_argument("--vitesse", type=float, default=1.0, help="vitesse de lecture (1 = reel)")
     p.add_argument("--carte", type=Path, help="dossier avec monde.pmtiles et zones.pmtiles")
     p.add_argument("--port", type=int, default=8081)
+    p.add_argument("--port-site", type=int, default=8082)
     args = p.parse_args(argv)
     if args.vitesse <= 0:
         p.error("--vitesse doit etre positive")

@@ -37,3 +37,11 @@ fuseau = Europe/Paris
 # messages_prets = Rentre au ponton|Ralentis|Tout va bien ?
 # place libre minimale (Mo) pour accepter un import
 # seuil_place_mo = 2000
+
+[site]
+# Site public. Tout a une valeur par defaut.
+# adresse = 127.0.0.1
+# port = 8082
+# En-tete du relais (Tailscale, Cloudflare) qui porte l'adresse du visiteur, pour limiter les
+# abus. Derriere le tunnel Cloudflare : CF-Connecting-IP
+# entete_visiteur = X-Forwarded-For

@@ -237,6 +237,8 @@ class Collecteur:
     def _annoncer_direct(self, ts: int, enregistrer: bool = True) -> None:
         """Etat du Direct public, sur les deux canaux meme quand il vient de s'eteindre."""
         ev = {"t": "direct", "ts": ts, "allume": self._direct_public}
+        if self._direct_public:
+            ev["depuis_ms"] = self._depuis
         if enregistrer:
             self._tampon.append((ev, "serveur"))
         self._canal_complet.publier(ev)

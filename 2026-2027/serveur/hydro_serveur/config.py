@@ -44,6 +44,13 @@ class Config:
 
 
 @dataclass(frozen=True)
+class ConfigSite:
+    adresse: str
+    port: int
+    entete_visiteur: str     # en-tete du relais qui porte l'adresse du visiteur
+
+
+@dataclass(frozen=True)
 class ConfigConsole:
     adresse: str
     port: int
@@ -111,6 +118,21 @@ def charger(chemin: Path) -> Config:
         fuseau=fuseau,
         hote_bateau=facultatif("bateau", "hote", None),
     )
+
+
+def charger_site(chemin: Path) -> tuple[Config, ConfigSite]:
+    """Lit la configuration commune et la section [site], facultative."""
+    cfg = charger(chemin)
+    cp = _lire(Path(chemin))
+
+    def lire(cle: str, defaut: str) -> str:
+        return cp.get("site", cle, fallback="").strip() or defaut
+    try:
+        port = int(lire("port", "8082"))
+    except ValueError:
+        raise ErreurConfig(f"configuration : [site] port doit etre un entier dans {chemin}") from None
+    return cfg, ConfigSite(adresse=lire("adresse", "127.0.0.1"), port=port,
+                           entete_visiteur=lire("entete_visiteur", "X-Forwarded-For"))
 
 
 def charger_console(chemin: Path) -> tuple[Config, ConfigConsole]:

@@ -3,7 +3,7 @@
  * le site public.
  *   creerCarte(conteneur, { defaut, cle, surMode }) ->
  *     { bateau(position, attitude), trace(points), traceComplete(points), cadrer(points),
- *       centrer(), mode() }
+ *       centrer(), retirer(), mode() }
  *   defaut : "2d" ou "3d" au premier passage ; cle : nom sous lequel le navigateur retient le
  *   choix ; surMode(mode) : appelee a chaque changement.
  *   position : { lat, lon } ou null (pas de position) ;
@@ -14,6 +14,7 @@
  *   positions : rien n'est dessine entre les deux bouts).
  *   trace : ligne pleine (direct : sortie en cours ; rejeu : parcours deja fait).
  *   traceComplete : ligne pale sous la trace (rejeu : toute la periode) ; [] l'efface.
+ *   retirer : enleve le bateau et les traces (autre sortie, ou plus rien a montrer).
  *   cadrer : montre tous les points et cesse de suivre le bateau (Centrer le refait suivre).
  * 2D : vue de dessus, legere ; rien de la 3D n'est charge (ni three.js, ni modele, ni relief).
  * 3D : vue inclinee, relief, batiments en volume, bateau 3D (bateau3d.js). La camera reste
@@ -28,6 +29,7 @@ import { ecartCap } from "./horloge.js";
 
 const FICHIERS = ["monde", "zones"];          // dans cet ordre : zones par-dessus monde
 const VUE_INITIALE = { center: [7.4246, 43.7384], zoom: 11 };   // Monaco
+const ZOOM_ATTENTE_3D = 14.2;       // sans bateau : la ville et la mer
 const ZOOM_BATEAU = 15;
 const ZOOM_BATEAU_3D = 20.4;
 const INCLINAISON_3D = 76;
@@ -293,11 +295,13 @@ export function creerCarte(conteneur, { defaut = "2d", cle = null, surMode = nul
       if (mode === "3d") carte.setPadding(margesVue());
     }).observe(conteneur);
     carte.on("load", () => {
-      carte.addSource("trace-complete", { type: "geojson", data: geojson([]) });
+      // maxzoom : avec la valeur par defaut (18), MapLibre laisse l'ancienne trace sur le
+      // relief aux zooms plus forts (son cache ne reconnait pas les tuiles agrandies)
+      carte.addSource("trace-complete", { type: "geojson", data: geojson([]), maxzoom: 24 });
       carte.addLayer({ id: "trace-complete", type: "line", source: "trace-complete",
         layout: { "line-join": "round", "line-cap": "round" },
         paint: { "line-color": "#d6336c", "line-width": 3, "line-opacity": 0.3 } });
-      carte.addSource("trace", { type: "geojson", data: geojson([]) });
+      carte.addSource("trace", { type: "geojson", data: geojson([]), maxzoom: 24 });
       carte.addLayer({ id: "trace", type: "line", source: "trace",
         layout: { "line-join": "round", "line-cap": "round" },
         paint: { "line-color": "#d6336c", "line-width": 3, "line-opacity": 0.85 } });
@@ -364,6 +368,8 @@ export function creerCarte(conteneur, { defaut = "2d", cle = null, surMode = nul
     bateau3d?.montrer(mode3d);
     carte.setTerrain(mode3d && relief ? { source: "relief", exaggeration: 1 } : null);
     carte.setSky(mode3d ? CIEL : undefined);
+    // au loin, la ou il n'y a plus de tuiles : une brume plutot que le fond de la page
+    conteneur.style.backgroundColor = mode3d ? CIEL["fog-color"] : "";
     for (const id of etiquettes2d) carte.setLayoutProperty(id, "visibility", mode3d ? "none" : "visible");
     for (const g of [carte.dragRotate, carte.touchPitch]) if (mode3d) g.enable(); else g.disable();
     for (const g of [carte.touchZoomRotate, carte.keyboard]) {
@@ -377,7 +383,8 @@ export function creerCarte(conteneur, { defaut = "2d", cle = null, surMode = nul
       carte.setLight({ anchor: "map", position: [1.2, 200, 35], intensity: 0.3 });
       carte.jumpTo({ pitch: INCLINAISON_3D,
         padding: margesVue(), ...(suivi ? { zoom: ZOOM_BATEAU_3D,
-          center: [position.lon, position.lat], bearing: attitude.cap ?? 0 } : {}) });
+          center: [position.lon, position.lat], bearing: attitude.cap ?? 0 }
+          : cadree ? {} : { zoom: ZOOM_ATTENTE_3D }) });
     } else {
       carte.jumpTo({ pitch: 0, bearing: 0, padding: margesVue(),
         ...(suivre && position ? { zoom: Math.min(carte.getZoom(), ZOOM_BATEAU) } : {}) });
@@ -444,6 +451,17 @@ export function creerCarte(conteneur, { defaut = "2d", cle = null, surMode = nul
       appliquer();
     },
     centrer,
+    retirer() {
+      position = null;
+      if (marqueurPose) { marqueur.remove(); marqueurPose = false; }
+      bateau3d?.retirer();
+      points = []; complete = [];
+      traceAJour = completeAJour = false;
+      aCadrer = null;
+      cadree = false;           // le prochain bateau sera cadre et suivi
+      suivre = derriere = true;
+      appliquer();
+    },
     mode: () => mode,
     moteur: () => carte,        // pages de verification seulement
   };

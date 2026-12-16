@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Hydrovinci en direct</title>
+<meta name="description" content="Suivez le bateau électrique de l'équipe Hydrovinci en direct et revoyez ses sorties.">
+<meta name="theme-color" content="#04101f">
+<link rel="icon" type="image/png" href="logo.png">
+<link rel="stylesheet" href="lib/maplibre-gl.css">
+<link rel="stylesheet" href="site.css">
+</head>
+<body>
+
+<header class="entete">
+  <a class="marque" href="https://hydrovinci.fr" target="_blank" rel="noopener">
+    <img src="logo.png" alt="" width="36" height="36"><span>Hydrovinci</span>
+  </a>
+  <nav>
+    <a href="#direct" id="lien-direct" data-texte="direct">Direct</a>
+    <a href="#rejeu" id="lien-rejeu" data-texte="rejeu">Revoir une sortie</a>
+  </nav>
+</header>
+
+<main>
+  <div class="scene">
+    <div id="carte" class="carte"></div>
+    <p id="etat" class="etat" role="status"></p>
+
+    <section id="attente" class="carton" hidden>
+      <h1 data-texte="pasDeSortie">Pas de sortie en cours</h1>
+      <p data-texte="pasDeSortieDetail"></p>
+      <a class="bouton" href="#rejeu" data-texte="rejeu">Revoir une sortie</a>
+    </section>
+
+    <section id="volet-sorties" class="volet" aria-labelledby="titre-sorties" hidden>
+      <h1 id="titre-sorties" data-texte="sorties">Sorties</h1>
+      <p id="message-sorties" class="doux" role="status"></p>
+      <ul id="liste-sorties"></ul>
+    </section>
+
+    <section id="batteries" class="batteries" hidden>
+      <div id="panneau-batteries" hidden>
+        <dl id="liste-batteries"></dl>
+      </div>
+      <button id="bouton-batteries" type="button" aria-expanded="false" aria-controls="panneau-batteries"
+              data-texte="batteries">Température des batteries</button>
+    </section>
+  </div>
+
+  <section id="lecteur" class="lecteur" hidden>
+    <button id="lecture" type="button" class="bouton"></button>
+    <input id="temps" type="range" step="1000" data-titre="barreTemps">
+    <output id="instant" for="temps"></output>
+    <select id="vitesse-lecture" data-titre="vitesseLecture"></select>
+  </section>
+
+  <section id="tableau" class="tableau" data-titre="instruments" hidden>
+    <div><h2 data-texte="vitesse">Vitesse</h2><p id="valeur-vitesse" class="valeur">—</p><p id="detail-vitesse" class="doux"></p></div>
+    <div><h2 data-texte="cap">Cap</h2><p id="valeur-cap" class="valeur">—</p><p id="detail-cap" class="doux"></p></div>
+    <div><h2 data-texte="roulis">Roulis</h2><p id="valeur-roulis" class="valeur">—</p><p id="detail-roulis" class="doux"></p></div>
+    <div><h2 data-texte="tangage">Tangage</h2><p id="valeur-tangage" class="valeur">—</p><p id="detail-tangage" class="doux"></p></div>
+  </section>
+</main>
+
+<noscript>Cette page a besoin de JavaScript pour montrer le bateau.</noscript>
+<script type="module" src="site.js"></script>
+</body>
+</html>

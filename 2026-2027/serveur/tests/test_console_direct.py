@@ -308,7 +308,9 @@ def test_memoire_stable():
                 for i in range(5000):
                     faux.canal.publier({"t": ("imu", "gps", "bms")[i % 3], "id": i % 2, "v": i})
                     if i % 20 == 19:
-                        await asyncio.sleep(0.01)
+                        # au rythme de la lecture : sur un PC charge, une file pleine
+                        # couperait le flux, ce que d'autres tests verifient
+                        await attendre(lambda: tache.done() or recus > i - 200)
                 await asyncio.wait_for(tache, 12)
                 assert len(direct.photo) <= 4  # imu, gps, bms0, bms1
                 assert file.qsize() == 0

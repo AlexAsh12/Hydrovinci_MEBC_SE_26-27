@@ -31,7 +31,7 @@ CREATE TABLE IF NOT EXISTS sorties (id INTEGER PRIMARY KEY, debut_ms, fin_ms, no
 _TABLES_TEMPS = ("gps", "vitesse", "imu", "batteries")
 
 
-def _nombre(v) -> bool:
+def nombre(v) -> bool:
     """Vrai pour un nombre fini et exact : flottant fini ou entier de valeur absolue au plus
     2**53 (ni bool, ni NaN, ni infini, ni entier demesure)."""
     if isinstance(v, bool):
@@ -58,11 +58,11 @@ class FiltrePublic:
         if t == "gps":
             return self._gps(ev, ts)
         if t == "vitesse":
-            return [{"t": "vitesse", "ts": ts, "ms": ev["ms"]}] if _nombre(ev.get("ms")) else []
+            return [{"t": "vitesse", "ts": ts, "ms": ev["ms"]}] if nombre(ev.get("ms")) else []
         if t == "imu":
             sortie = {"t": "imu", "ts": ts}
             for cle in ("roulis", "tangage", "cap"):
-                if _nombre(ev.get(cle)):
+                if nombre(ev.get(cle)):
                     sortie[cle] = ev[cle]
             return [sortie]
         if t == "bms":
@@ -82,23 +82,27 @@ class FiltrePublic:
         if t == "direct":
             if not isinstance(ev.get("allume"), bool):
                 return []
-            return [{"t": "direct", "ts": ts, "allume": ev["allume"]}]
+            sortie = {"t": "direct", "ts": ts, "allume": ev["allume"]}
+            depuis = ev.get("depuis_ms")         # debut de la trace montree par le site
+            if ev["allume"] and isinstance(depuis, int) and not isinstance(depuis, bool) and depuis >= 0:
+                sortie["depuis_ms"] = depuis
+            return [sortie]
         return []
 
     @staticmethod
     def _gps(ev: dict, ts: int) -> list[dict]:
-        if ev.get("fix") != 1 or not _nombre(ev.get("lat")) or not _nombre(ev.get("lon")):
+        if ev.get("fix") != 1 or not nombre(ev.get("lat")) or not nombre(ev.get("lon")):
             return []
         sortie = {"t": "gps", "ts": ts, "lat": ev["lat"], "lon": ev["lon"]}
-        if _nombre(ev.get("vit")):
+        if nombre(ev.get("vit")):
             sortie["vit"] = ev["vit"]
-        if _nombre(ev.get("cap")) and ev["cap"] >= 0:
+        if nombre(ev.get("cap")) and ev["cap"] >= 0:
             sortie["cap"] = ev["cap"]
         return [sortie]
 
     def _maj_bms(self, ev: dict, ts: int) -> None:
         ident = ev.get("id")
-        if not isinstance(ident, int) or not _nombre(ident):
+        if not isinstance(ident, int) or not nombre(ident):
             return   # l'id entre dans le nom public : un entier, rien d'autre
         if "ok" in ev and not ev["ok"]:
             return
@@ -106,7 +110,7 @@ class FiltrePublic:
         if not isinstance(temps, list):
             return
         for i, dixiemes in enumerate(temps, start=1):
-            if _nombre(dixiemes):
+            if nombre(dixiemes):
                 self._valeurs[("bms", ident, i)] = (
                     f"Batterie {ident} - capteur {i}", round(dixiemes / 10, 1), ts)
 
@@ -115,7 +119,7 @@ class FiltrePublic:
         if not isinstance(sondes, list):
             return
         for s in sondes:
-            if not isinstance(s, dict) or not isinstance(s.get("rom"), str) or not _nombre(s.get("c")):
+            if not isinstance(s, dict) or not isinstance(s.get("rom"), str) or not nombre(s.get("c")):
                 continue
             rom = s["rom"]
             nom = s.get("nom") if isinstance(s.get("nom"), str) else None

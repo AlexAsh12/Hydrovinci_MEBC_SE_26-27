@@ -6,6 +6,7 @@ import math
 import httpx
 
 from hydro_serveur import dev, evenements
+from hydro_serveur.commande import envoyer
 from outils import boite_synthetique, ecrire_boite
 
 
@@ -53,6 +54,20 @@ def _verifier(d):
     return scenario()
 
 
+async def _site(d):
+    """Site public : vide, puis le direct des que l'equipe l'allume dans la console."""
+    async def premier(c, voulu):
+        async with c.stream("GET", "/api/direct") as r:
+            async for ligne in r.aiter_lines():
+                if ligne.startswith("data: ") and voulu(etat := json.loads(ligne[6:])):
+                    return etat
+    async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{d.port_site}", timeout=5) as c:
+        assert (await c.get("/api/sorties")).json() == []
+        assert await premier(c, lambda e: True) == {"direct": False}
+        await envoyer(d.collecteur.adresses["commandes"], {"cmd": "direct_public", "allume": True})
+        assert 43.72 < (await asyncio.wait_for(premier(c, lambda e: "gps" in e), 8))["gps"]["lat"]
+
+
 def test_dev_demarre(caplog):
     """Sortie de demonstration : tout repond, puis arret propre et dossier efface."""
     caplog.set_level(logging.WARNING)
@@ -62,6 +77,7 @@ def test_dev_demarre(caplog):
         try:
             gps = await _verifier(d)
             assert 43.72 < gps["lat"] < 43.75 and 7.41 < gps["lon"] < 7.445   # Monaco
+            await _site(d)
         finally:
             await d.arreter()
         assert not d.dossier.exists()

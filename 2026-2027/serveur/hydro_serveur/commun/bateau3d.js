@@ -91,6 +91,7 @@ export async function creerBateau3d() {
       bateau.rotation.x = -(tangage ?? 0) * RAD;           // tangage > 0 : avant haut
       bateau.rotation.z = (roulis ?? 0) * RAD;             // roulis > 0 : tribord descend
     },
+    retirer() { position = null; },
     montrer(oui) { visible = oui; },
     perdu(oui) {
       gltf.scene.traverse((o) => {
