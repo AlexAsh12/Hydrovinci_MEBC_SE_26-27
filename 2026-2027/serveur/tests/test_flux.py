@@ -235,3 +235,25 @@ def test_journal_une_ligne_par_serie_d_echecs(caplog, monkeypatch):
     infos = [m for niveau, m in lignes if niveau == "INFO"]
     assert len(infos) == 1 and "retabli" in infos[0]
     assert len([m for niveau, m in lignes if niveau == "DEBUG"]) >= 3
+
+
+def test_hote_du_bateau_envoye():
+    """Le bateau est derriere `tailscale serve`, qui repond 404 si l'en-tete Host n'est pas
+    son nom : le lien vise l'adresse IP mais annonce ce nom."""
+    async def scenario():
+        sim = Simulateur([], nom="hydro-mebc.exemple.ts.net")
+        port = await sim.demarrer(lecture=False)
+        url = f"http://127.0.0.1:{port}/flux"
+        sans = asyncio.create_task(creer_lien(url, Enregistreur(), lambda r: True).tourner())
+        rec = Enregistreur()
+        avec = asyncio.create_task(
+            creer_lien(url, rec, lambda r: True, hote="hydro-mebc.exemple.ts.net").tourner())
+        try:
+            assert await attendre(lambda: sim.connexions == 1 and sim.refus >= 1, 2.0)
+            await asyncio.sleep(0.3)
+            assert sim.connexions == 1        # le lien sans nom n'atteint jamais /flux
+        finally:
+            sans.cancel()
+            await asyncio.gather(sans, return_exceptions=True)
+            await arreter(avec, sim)
+    executer(scenario)

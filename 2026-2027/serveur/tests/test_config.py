@@ -98,3 +98,12 @@ def test_exemple_console_decommente(tmp_path):
     cp = configparser.ConfigParser()
     cp.read(p, encoding="utf-8")
     assert set(cp["console"]) == {"origine", "rp_id", "adresse", "port", "messages_prets", "seuil_place_mo"}
+
+
+def test_hote_du_bateau(tmp_path):
+    assert charger(EXEMPLE).hote_bateau is None
+    texte = EXEMPLE.read_text(encoding="utf-8").replace(
+        "flux = http://100.117.22.0/flux",
+        "flux = http://100.117.22.0/flux\nhote = hydro-mebc.exemple.ts.net")
+    (tmp_path / "s.conf").write_text(texte, encoding="utf-8")
+    assert charger(tmp_path / "s.conf").hote_bateau == "hydro-mebc.exemple.ts.net"

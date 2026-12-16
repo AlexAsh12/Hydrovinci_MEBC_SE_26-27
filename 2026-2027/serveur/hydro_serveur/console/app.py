@@ -116,7 +116,9 @@ def creer_app(cfg: Config, cfgc: ConfigConsole, *,
     async def lifespan(app: Starlette):
         conn = base_console.ouvrir(cfgc.dossier_console / "console.db")
         app.state.console_db = conn
-        bateau = httpx.AsyncClient(timeout=actions.DELAI_S)
+        bateau = httpx.AsyncClient(
+            timeout=actions.DELAI_S,
+            headers={"Host": cfg.hote_bateau} if cfg.hote_bateau else None)
         app.state.bateau = bateau
         direct = Direct(cfg.adresse_complet, cfg.adresse_commandes)
         app.state.direct = direct

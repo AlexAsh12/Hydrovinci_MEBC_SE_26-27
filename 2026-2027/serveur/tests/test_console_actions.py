@@ -68,8 +68,8 @@ class FauxCollecteur:
 
 
 @asynccontextmanager
-async def bateau():
-    sim = Simulateur([])
+async def bateau(nom=None):
+    sim = Simulateur([], nom=nom)
     port = await sim.demarrer(lecture=False)
     try:
         yield sim, f"http://127.0.0.1:{port}"
@@ -94,10 +94,11 @@ class Console:
 
 
 @asynccontextmanager
-async def console(tmp_path, adresse_commandes="tcp:127.0.0.1:1", url_bateau=None, prets=()):
+async def console(tmp_path, adresse_commandes="tcp:127.0.0.1:1", url_bateau=None, prets=(),
+                  hote_bateau=None):
     cfg, cfgc = _config(tmp_path)
     cfgc = dataclasses.replace(cfgc, messages_prets=prets)
-    cfg = dataclasses.replace(cfg, adresse_commandes=adresse_commandes)
+    cfg = dataclasses.replace(cfg, adresse_commandes=adresse_commandes, hote_bateau=hote_bateau)
     if url_bateau:
         cfgc = dataclasses.replace(cfgc, url_bateau=url_bateau)
     conn = base_console.ouvrir(cfgc.dossier_console / "console.db")
@@ -413,3 +414,15 @@ def test_corps_limite_a_64_ko(tmp_path):
 
 async def _un_morceau(donnees):
     yield donnees
+
+
+def test_message_avec_le_nom_du_bateau(tmp_path):
+    """Derriere `tailscale serve`, le bateau ne repond qu'a son nom (en-tete Host)."""
+    async def scenario():
+        async with bateau(nom="hydro-mebc.exemple.ts.net") as (sim, url):
+            async with console(tmp_path, url_bateau=url,
+                               hote_bateau="hydro-mebc.exemple.ts.net") as c:
+                r = await c.post("/api/message", json={"texte": "Cap au port"})
+                assert r.status_code == 200 and r.json() == {"statut": 200}
+                assert sim.messages == ["Cap au port"]
+    lancer(scenario())

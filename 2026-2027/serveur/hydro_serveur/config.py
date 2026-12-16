@@ -23,6 +23,8 @@ class Config:
     sondes_batteries: frozenset[str]  # adresses en majuscules
     prefixe_batteries: str
     fuseau: str
+    # nom Tailscale du bateau, envoye en en-tete Host (tailscale serve ne repond qu'a lui)
+    hote_bateau: str | None = None
 
     @property
     def base_complete(self) -> Path:
@@ -107,6 +109,7 @@ def charger(chemin: Path) -> Config:
         sondes_batteries=sondes,
         prefixe_batteries=facultatif("batteries", "prefixe", "Batterie"),
         fuseau=fuseau,
+        hote_bateau=facultatif("bateau", "hote", None),
     )
 
 

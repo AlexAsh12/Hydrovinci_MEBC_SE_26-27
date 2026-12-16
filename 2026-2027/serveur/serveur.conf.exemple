@@ -1,6 +1,9 @@
 [bateau]
 # adresse Tailscale du bateau (la Pi serveur n'utilise pas les noms Tailscale)
 flux = http://100.117.22.0/flux
+# nom Tailscale du bateau (tailscale status) : son `tailscale serve` ne repond qu'a ce nom
+# (en-tete Host). Rempli par installer.sh.
+# hote = hydro-mebc.<reseau>.ts.net
 
 [stockage]
 donnees = /var/lib/hydro-serveur

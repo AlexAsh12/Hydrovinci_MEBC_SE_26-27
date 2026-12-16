@@ -79,8 +79,9 @@ class Lien:
     def __init__(self, url: str, sur_evenement: Callable[[dict, bool], None],
                  sur_etat: Callable[[EtatLien], None], decision: Callable[[str | None], bool],
                  maintenant: Callable[[], int], silence_s: float = SILENCE_S,
-                 sondage_s: float = SONDAGE_S) -> None:
+                 sondage_s: float = SONDAGE_S, hote: str | None = None) -> None:
         self._url = url
+        self._entetes = {"Host": hote} if hote else None
         self._sur_evenement = sur_evenement
         self._sur_etat = sur_etat
         self._decision = decision
@@ -95,7 +96,7 @@ class Lien:
         delais = httpx.Timeout(connect=DELAI_CONNEXION_S, read=self._silence_s,
                                write=10.0, pool=10.0)
         echecs = 0
-        async with httpx.AsyncClient(timeout=delais) as client:
+        async with httpx.AsyncClient(timeout=delais, headers=self._entetes) as client:
             while True:
                 sondage = False
                 connecte = False

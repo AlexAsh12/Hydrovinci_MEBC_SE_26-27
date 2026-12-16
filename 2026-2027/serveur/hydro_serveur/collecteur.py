@@ -108,7 +108,7 @@ class Collecteur:
             "sortie_modifier": self._cmd_sortie_modifier,
         })
         self._lien = Lien(config.url_flux, self._sur_evenement, self._sur_etat, self._decision,
-                          maintenant, silence_s, sondage_s)
+                          maintenant, silence_s, sondage_s, hote=config.hote_bateau)
         self._serveurs: list[asyncio.Server] = []
         self._taches: list[asyncio.Task] = []
 

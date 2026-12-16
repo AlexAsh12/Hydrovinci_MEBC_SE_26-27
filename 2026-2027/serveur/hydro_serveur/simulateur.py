@@ -36,8 +36,10 @@ def _cle(ev: dict) -> str:
 
 class Simulateur:
     def __init__(self, evenements: list[dict], vitesse: float = 1.0, boucle: bool = False,
-                 reseau: str | None = None) -> None:
+                 reseau: str | None = None, nom: str | None = None) -> None:
         self._evenements = evenements
+        self._nom = nom          # comme tailscale serve : 404 si l'en-tete Host differe
+        self.refus = 0
         self._vitesse = vitesse
         self._boucle = boucle
         self._reseau = reseau
@@ -132,7 +134,10 @@ class Simulateur:
             nom, _, valeur = l.partition(":")
             entetes[nom.strip().lower()] = valeur.strip()
 
-        if methode == "GET" and chemin == "/flux":
+        if self._nom is not None and entetes.get("host", "").split(":")[0] != self._nom:
+            self.refus += 1
+            await self._repondre(ecrivain, "404 Not Found")
+        elif methode == "GET" and chemin == "/flux":
             await self._flux(lecteur, ecrivain)
         elif methode == "POST" and chemin in ("/message", "/reseau"):
             await self._post(chemin, entetes, lecteur, ecrivain)

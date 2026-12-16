@@ -368,6 +368,53 @@ charger_console(sys.argv[1])' "$NOUVEAU" 2>&1); then
     rm -f "$NOUVEAU"
 fi
 
+# [bateau] hote : le bateau publie son tableau de bord par `tailscale serve`, qui ne repond
+# qu'a son nom .ts.net (en-tete Host) ; collecteur et console visent son adresse IP (les noms
+# Tailscale ne sont pas resolus ici, --accept-dns=false) et annoncent ce nom. Cle ajoutee
+# seulement si elle manque ; une valeur deja ecrite par l'equipe est gardee.
+HOTE_BATEAU=$(tailscale status --json 2>/dev/null | python3 -c '
+import json, sys
+try:
+    for p in (json.load(sys.stdin).get("Peer") or {}).values():
+        if sys.argv[1] in (p.get("TailscaleIPs") or []):
+            print(p["DNSName"].rstrip("."))
+            break
+except Exception:
+    pass
+' "$BATEAU_TS" 2>/dev/null || true)
+if [ -n "$HOTE_BATEAU" ] && ! printf '%s' "$HOTE_BATEAU" | grep -Eq '^[A-Za-z0-9.-]+$'; then
+    HOTE_BATEAU=""
+fi
+A_HOTE=$(awk '
+{ l = $0; gsub(/\r/, "", l); sub(/^[ \t]+/, "", l); sub(/[ \t]+$/, "", l) }
+l ~ /^\[/ { s = l; next }
+s == "[bateau]" && tolower(l) ~ /^hote[ \t]*[=:][ \t]*[^ \t]/ { n = 1 }
+END { print n + 0 }' "$CONF")
+if [ -n "$HOTE_BATEAU" ] && [ "$A_HOTE" -eq 0 ]; then
+    NOUVEAU=$(mktemp /etc/hydro-serveur/serveur.conf.XXXXXX)
+    awk -v hote="$HOTE_BATEAU" '
+{ l = $0; gsub(/\r/, "", l); sub(/^[ \t]+/, "", l); sub(/[ \t]+$/, "", l) }
+l ~ /^\[/ { s = l }
+s == "[bateau]" && tolower(l) ~ /^hote[ \t]*[=:]/ { next }
+{ print }
+s == "[bateau]" && tolower(l) ~ /^flux[ \t]*[=:]/ { print "hote = " hote }' "$CONF" > "$NOUVEAU"
+    if ERREUR=$(PYTHONPATH=/opt/hydro-serveur /opt/hydro-serveur/venv/bin/python -c '
+import sys
+from hydro_serveur.config import charger
+assert charger(sys.argv[1]).hote_bateau == sys.argv[2], "hote absent apres edition"' \
+            "$NOUVEAU" "$HOTE_BATEAU" 2>&1); then
+        cat "$NOUVEAU" > "$CONF"
+        systemctl restart hydro-collecteur
+    else
+        echo "$ERREUR" >&2
+        echo "ATTENTION : [bateau] hote = $HOTE_BATEAU n'a pas pu etre ajoute a $CONF" >&2
+    fi
+    rm -f "$NOUVEAU"
+elif [ "$A_HOTE" -eq 0 ]; then
+    echo "ATTENTION : nom Tailscale du bateau ($BATEAU_TS) introuvable : ajouter a la main" >&2
+    echo "  'hote = hydro-mebc.<reseau>.ts.net' sous [bateau] de $CONF, sinon le bateau repond 404" >&2
+fi
+
 if [ "$CONSOLE_CONF_KO" -eq 0 ]; then
     systemctl enable hydro-console
     systemctl restart hydro-console
