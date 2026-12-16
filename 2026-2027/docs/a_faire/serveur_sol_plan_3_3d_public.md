@@ -85,8 +85,9 @@ l'équipe le décidera ; rien n'est ouvert par ce plan.
 
 ### 7. Vérification
 - [x] Suite complète sous `-W error` sur le PC.
-- [ ] Installation sur la Pi (`sudo ./installer.sh`), copie de `relief.pmtiles`,
-  suite de tests et essai de la 3D depuis un téléphone.
+- [x] Installation sur la Pi (`sudo ./installer.sh`), copie de `relief.pmtiles`,
+  suite de tests.
+- [ ] Essai de la 3D depuis un téléphone, et d'un vrai direct avec le bateau.
 - [x] Essai au navigateur : 2D, 3D, direct, rejeu, téléphone, coupures.
 - [x] Relecture de toute la branche.
 
