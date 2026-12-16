@@ -14,6 +14,7 @@ enum {
     CMD_CPIN_CODE,
     CMD_CGPSINFO,
     CMD_CGPS_ON,
+    CMD_CADENCE,
     CMD_CMGL,
     CMD_CMGD,
     CMD_CMGS,
@@ -24,7 +25,7 @@ enum {
 
 /* Configuration du module, a chaque branchement ou redemarrage.
  * AT+CGPS=1 repond ERROR si le GPS tourne deja : sans importance. */
-static const char *const init_modem[] = {"ATE0", "AT+CMEE=2", "AT+CGPS=1"};
+static const char *const init_modem[] = {"ATE0", "AT+CMEE=2", "AT+CGPS=1", "AT+CGPSNMEARATE?"};
 #define NB_INIT_MODEM (int)(sizeof init_modem / sizeof init_modem[0])
 
 /* Configuration des SMS, des que la carte SIM est prete :
@@ -37,7 +38,9 @@ static const char *const init_sms[] = {
 #define DELAI_DEFAUT_MS 3000u
 #define DELAI_CMGL_MS 10000u
 #define DELAI_CMGS_MS 60000u
-#define PERIODE_GPS_MS 1000u
+#define GPS_FIGE_MS 3000u             /* meme reponse pendant ce temps : GPS arrete */
+#define CADENCE_ARRET_MS 5000u        /* attente de l'arret du GPS avant de le regler */
+#define CADENCE_RELANCE_MS 4000u
 #define PERIODE_GPS_ON_MS 30000u      /* relance du GPS tant qu'il n'a pas de position */
 #define GPS_SANS_FIX_MS 30000u
 #define PERIODE_CMGL_MS 15000u
@@ -193,6 +196,16 @@ static void remettre_a_zero(sim_moteur_t *m, sim_modem_t modem, uint64_t t)
     m->proch_init_sms = t;
     m->proch_gps_on = t + PERIODE_GPS_ON_MS;
     m->dernier_fix = 0;
+    m->nmea_rapide = -1;
+    m->etape_cadence = 0;
+    m->ligne_gps[0] = '\0';
+}
+
+int sim_moteur_definir_cadence(sim_moteur_t *m, int hz)
+{
+    if (hz != 1 && hz != 2 && hz != 5 && hz != 10) return -1;
+    m->gps_hz = hz;
+    return 0;
 }
 
 /* ------------------------------------------------------------------ */
@@ -247,6 +260,23 @@ static void terminer(sim_moteur_t *m, int succes, uint64_t t)
             if (m->gps_actif) noter(m, "GPS : ne repond pas");
             m->gps_actif = 0;
             perdre_gps(m);
+        }
+        break;
+
+    case CMD_CADENCE:
+        if (m->etape_cadence == 2 && !succes) {
+            noter(m, "GPS : cadence refusee par le module, retour a 1 par seconde");
+            m->gps_hz = 1;
+            m->nmea_rapide = 0;
+        } else if (m->etape_cadence == 2) {
+            m->nmea_rapide = m->cadence_voulue;
+        } else if (m->etape_cadence == 3) {
+            noter(m, "GPS : %d position(s) par seconde", m->gps_hz);
+            m->etape_cadence = 0;
+            /* S'il n'est pas reparti (ERROR aussi quand il tourne deja),
+             * relance rapide plutot qu'au bout de 30 s */
+            m->dernier_fix = 0;
+            m->proch_gps_on = t + CADENCE_RELANCE_MS;
         }
         break;
 
@@ -369,7 +399,12 @@ static void traiter_ligne(sim_moteur_t *m, const char *l, int apres_vide, uint64
         sim_gps_t g;
         const int r = sa_cgpsinfo(l, &g);
         if (r >= 0) m->gps_actif = 1;
-        if (r == 1) {
+        if (r == 1 && strcmp(l, m->ligne_gps) == 0) {
+            /* Deja vue (meme heure) : le module n'a pas encore recalcule.
+             * GPS arrete, il redonne sans fin sa derniere position */
+            if (ecoule(t, m->dernier_fix) > GPS_FIGE_MS) perdre_gps(m);
+        } else if (r == 1) {
+            copier(m->ligne_gps, sizeof m->ligne_gps, l);
             if (!m->gps_fix) noter(m, "GPS : position trouvee");
             m->gps_fix = 1;
             m->dernier_fix = t;
@@ -377,6 +412,10 @@ static void traiter_ligne(sim_moteur_t *m, const char *l, int apres_vide, uint64
         } else if (r == 0) {
             perdre_gps(m);
         }
+    } else if (strncmp(l, "+CGPSNMEARATE:", 14) == 0) {
+        m->nmea_rapide = strchr(l, '1') != NULL;
+    } else if (strcmp(l, "+CGPS: 0") == 0 && m->etape_cadence == 1) {
+        m->proch_cadence = t;  /* GPS arrete : on peut le regler */
     }
 
     if (strcmp(l, "OK") == 0) {
@@ -415,6 +454,7 @@ static void traiter_ligne(sim_moteur_t *m, const char *l, int apres_vide, uint64
 void sim_moteur_init(sim_moteur_t *m, const sim_rappels_t *r)
 {
     memset(m, 0, sizeof *m);
+    m->gps_hz = 1;
     if (r) m->r = *r;
     remettre_a_zero(m, SIM_MODEM_ABSENT, 0);
 }
@@ -520,12 +560,32 @@ static void planifier(sim_moteur_t *m, uint64_t t)
         envoyer(m, CMD_CMGD, c, DELAI_DEFAUT_MS, t);
         return;
     }
-    if (t >= m->proch_gps) {
-        m->proch_gps = t + PERIODE_GPS_MS;
+    /* Cadence du GPS : 1 ou 10 calculs par seconde dans le module, a changer
+     * GPS arrete (quelques secondes sans position) */
+    if (m->etape_cadence == 0 && m->nmea_rapide >= 0 && m->nmea_rapide != (m->gps_hz > 1)) {
+        m->etape_cadence = 1;
+        m->proch_cadence = t + CADENCE_ARRET_MS;
+        envoyer(m, CMD_CADENCE, "AT+CGPS=0", DELAI_DEFAUT_MS, t);
+        return;
+    }
+    if (m->etape_cadence && t >= m->proch_cadence) {
+        m->etape_cadence++;
+        if (m->etape_cadence == 2) {
+            m->cadence_voulue = m->gps_hz > 1;
+            snprintf(c, sizeof c, "AT+CGPSNMEARATE=%d", m->cadence_voulue);
+        }
+        envoyer(m, CMD_CADENCE, m->etape_cadence == 2 ? c : "AT+CGPS=1", DELAI_DEFAUT_MS, t);
+        return;
+    }
+    if (t >= m->proch_gps && !m->etape_cadence) {
+        const uint64_t periode = 1000u / (unsigned)m->gps_hz;
+        /* Sans derive, mais sans rattraper un retard */
+        m->proch_gps = ecoule(t, m->proch_gps) < periode ? m->proch_gps + periode : t + periode;
         envoyer(m, CMD_CGPSINFO, "AT+CGPSINFO", DELAI_DEFAUT_MS, t);
         return;
     }
-    if (t >= m->proch_gps_on && (!m->gps_actif || !m->dernier_fix || ecoule(t, m->dernier_fix) > GPS_SANS_FIX_MS)) {
+    if (t >= m->proch_gps_on && !m->etape_cadence &&
+        (!m->gps_actif || !m->dernier_fix || ecoule(t, m->dernier_fix) > GPS_SANS_FIX_MS)) {
         m->proch_gps_on = t + PERIODE_GPS_ON_MS;
         envoyer(m, CMD_CGPS_ON, "AT+CGPS=1", DELAI_DEFAUT_MS, t);
         return;

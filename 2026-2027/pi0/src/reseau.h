@@ -13,7 +13,8 @@
  * Internet est teste sur chaque lien separement toutes les 20 s (ouverture
  * d'une connexion TCP vers 1.1.1.1 / 9.9.9.9 / 8.8.8.8 port 443, forcee
  * par l'interface : ~500 octets par test). Deux echecs de suite = lien sans
- * Internet ; deux reussites de suite = lien revenu.
+ * Internet ; deux reussites de suite = lien revenu. Un Wi-Fi sans Internet
+ * est reteste toutes les 5 s.
  *
  * La bascule passe par NetworkManager (nmcli device modify usb0 ...),
  * autorisee pour l'utilisateur du service par une regle polkit posee par
@@ -36,6 +37,7 @@ enum { RS_WIFI = 0, RS_4G = 1, RS_NB = 2 };
 #define RS_INCONNU 2     /* pas encore teste */
 
 #define RS_PERIODE_TEST_MS 20000u
+#define RS_PERIODE_RETOUR_MS 5000u   /* Wi-Fi sans Internet : teste plus souvent */
 #define RS_DELAI_TEST_MS 5000u
 #define RS_PERIODE_ROUTES_MS 1000u
 #define RS_DELAI_BASCULE_MS 10000u   /* entre deux tentatives de bascule */
@@ -58,7 +60,7 @@ typedef struct {
     int compteur[RS_NB];           /* resultats contraires a l'etat, de suite */
     int fd_test[RS_NB];
     uint64_t debut_test[RS_NB];
-    uint64_t prochain_test, derniere_lecture, derniere_bascule;
+    uint64_t prochain_test, prochain_complet, derniere_lecture, derniere_bascule;
     unsigned cible;                /* adresse testee, a tour de role */
 
     char actif[16];                /* interface de la route par defaut, "" si aucune */

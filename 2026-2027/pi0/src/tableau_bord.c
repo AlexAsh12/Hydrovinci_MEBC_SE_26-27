@@ -16,9 +16,10 @@
  * Securite :
  *   - n'ecoute que sur 127.0.0.1 par defaut (ecran de la Pi uniquement)
  *   - rien de ce que le navigateur envoie ne va a l'ESP ; seules ecritures
- *     possibles, avec l'en-tete X-Hydrovinci obligatoire : POST /message
- *     (texte affiche au pilote, 300 octets au plus) et POST /reseau
- *     (priorite Wi-Fi / 4G, corps "wifi" ou "4g")
+ *     possibles, avec l'en-tete X-Hydrovinci obligatoire (console du serveur
+ *     sol) : POST /message (texte affiche au pilote, 300 octets au plus),
+ *     POST /reseau (priorite Wi-Fi / 4G, corps "wifi" ou "4g") et POST /gps
+ *     (positions par seconde, corps "1", "2", "5" ou "10")
  *   - seuls quelques fichiers fixes, charges en memoire au demarrage, sont
  *     servis : aucun chemin venant du navigateur ne touche le disque
  *   - requete limitee en taille et en temps, nombre de clients limite,
@@ -44,7 +45,9 @@
 
 #include "boite_noire.h"
 #include "carte_zones.h"
+#include "compteur_4g.h"
 #include "env.h"
+#include "fichier.h"
 #include "kalman_vitesse.h"
 #include "reseau.h"
 #include "protocole.h"
@@ -95,6 +98,7 @@ typedef struct {
     int fd;
     etat_client_t etat;
     uint64_t debut_ms;
+    int kiosque;                  /* page affichee sur l'ecran du bateau */
     char requete[TAILLE_REQUETE];
     size_t requete_len;
     char sortie[TAILLE_SORTIE];
@@ -145,6 +149,9 @@ static uint64_t t_puissance;
 static sim7600_t sim;
 static reseau_t reseau;   /* Wi-Fi / 4G : lien actif et priorite */
 #define PERIODE_RESEAU_MS 5000u
+static compteur_4g_t compteur_4g;
+static char fichier_cadence[256];   /* cadence du GPS choisie */
+#define PERIODE_KALMAN_MS 200u      /* GPS a 10 Hz : mesures trop liees entre elles */
 static int sim_actif = 1;
 static kalman_vitesse_t kalman;
 static trace_t trace;
@@ -577,7 +584,12 @@ static void sur_gps(void *ctx, const sim_gps_t *g, int fix)
     }
     dernier_gps = *g;
     gps_fix = 1;
-    kv_gps(&kalman, g->vitesse_ms, maintenant_ms());
+    static uint64_t dernier_kalman;
+    const uint64_t t = maintenant_ms();
+    if (t - dernier_kalman >= PERIODE_KALMAN_MS) {
+        dernier_kalman = t;
+        kv_gps(&kalman, g->vitesse_ms, t);
+    }
     const int point = trace_ajouter(&trace, g->lat, g->lon);
     j(&s, "{\"t\":\"gps\",\"fix\":1,\"lat\":%.7f,\"lon\":%.7f,\"vit\":%.2f,\"cap\":%.1f,\"alt\":%.1f,\"heure\":",
       g->lat, g->lon, g->vitesse_ms, g->cap_valide ? g->cap_deg : -1.0, g->altitude_m);
@@ -718,8 +730,8 @@ static void diffuser_sim(void)
           "\"techno\":\"%s\",\"operateur\":",
       sim_actif, m->modem == SIM_MODEM_PRET, cartes[m->carte], m->reseau, m->rssi, sa_techno(m->techno));
     j_texte(&s, m->operateur, 0);
-    j(&s, ",\"gps\":%d,\"fix\":%d,\"attente\":%d,\"envoyes\":%lu,\"recus\":%lu}", m->gps_actif, m->gps_fix,
-      m->nb_file, (unsigned long)m->sms_envoyes, (unsigned long)m->sms_recus);
+    j(&s, ",\"gps\":%d,\"gps_hz\":%d,\"fix\":%d,\"attente\":%d,\"envoyes\":%lu,\"recus\":%lu}", m->gps_actif, m->gps_hz,
+      m->gps_fix, m->nb_file, (unsigned long)m->sms_envoyes, (unsigned long)m->sms_recus);
     memoriser_et_diffuser(D_SIM, &s);
 }
 
@@ -729,6 +741,10 @@ static void diffuser_reseau(void)
     json_t s = {tampon, sizeof tampon, 0, 0};
     s.pos = rs_json(&reseau, tampon, sizeof tampon);
     s.erreur = s.pos == 0;
+    if (s.pos) {
+        s.pos--;  /* avant l'accolade finale */
+        j(&s, ",\"octets_4g\":%llu}", (unsigned long long)compteur_4g.total);
+    }
     memoriser_et_diffuser(D_RESEAU, &s);
 }
 
@@ -843,14 +859,32 @@ static void charger_env(const char *chemin)
     memset(valeur, 0, sizeof valeur);
 }
 
+/* Ecran branche en HDMI : "1920x1080" (mode prefere), "" si aucun */
+static void lire_ecran(char *mode, size_t taille)
+{
+    mode[0] = '\0';
+    for (int carte = 0; carte < 3 && !mode[0]; ++carte) {
+        char chemin[80], etat[16];
+        snprintf(chemin, sizeof chemin, "/sys/class/drm/card%d-HDMI-A-1/status", carte);
+        if (!fi_lire(chemin, etat, sizeof etat) || strncmp(etat, "connected", 9) != 0) continue;
+        snprintf(chemin, sizeof chemin, "/sys/class/drm/card%d-HDMI-A-1/modes", carte);
+        fi_lire(chemin, mode, taille);
+        mode[strspn(mode, "0123456789x")] = '\0';
+    }
+}
+
 static void diffuser_etat(void)
 {
-    char tampon[160];
+    char tampon[256], ecran[24];
+    lire_ecran(ecran, sizeof ecran);
+    int affichage = 0;
+    for (int i = 0; i < MAX_CLIENTS; ++i) affichage |= clients[i].etat == FLUX && clients[i].kiosque;
     const uint64_t age = derniere_trame_ms ? maintenant_ms() - derniere_trame_ms : 0;
     snprintf(tampon, sizeof tampon,
-             "{\"t\":\"etat\",\"esp\":%d,\"uart\":%d,\"trames\":%lu,\"crc\":%lu,\"age\":%llu}",
+             "{\"t\":\"etat\",\"esp\":%d,\"uart\":%d,\"trames\":%lu,\"crc\":%lu,\"age\":%llu,"
+             "\"ecran\":\"%s\",\"affichage\":%d}",
              esp_present, fd_uart >= 0, (unsigned long)decodeur.trames_ok,
-             (unsigned long)decodeur.erreurs_crc, (unsigned long long)age);
+             (unsigned long)decodeur.erreurs_crc, (unsigned long long)age, ecran, affichage);
     diffuser(tampon);
 }
 
@@ -1018,21 +1052,47 @@ static void recevoir_message(client_t *c, const char *entetes)
     repondre_erreur(c, "200 OK");
 }
 
-/* POST /reseau : priorite "wifi" ou "4g" (meme protection que /message) */
-static void recevoir_priorite(client_t *c, const char *entetes)
+/* Corps d'un reglage court (meme protection que /message) ; NULL si refuse,
+ * la reponse est alors deja faite */
+static const char *corps_reglage(client_t *c, const char *entetes)
 {
     if (!entete(entetes, "X-Hydrovinci")) {
         repondre_erreur(c, "403 Forbidden");
-        return;
+        return NULL;
     }
     char *corps = strstr(entetes, "\r\n\r\n");
     const long n = longueur_corps(entetes);
     if (!corps || n <= 0) {
         repondre_erreur(c, "400 Bad Request");
-        return;
+        return NULL;
     }
     corps += 4;
     corps[n] = '\0';
+    return corps;
+}
+
+/* POST /gps : positions par seconde. Garde pour les demarrages suivants. */
+static void recevoir_cadence(client_t *c, const char *entetes)
+{
+    const char *corps = corps_reglage(c, entetes);
+    if (!corps) return;
+    const int hz = atoi(corps);
+    char texte[16];
+    snprintf(texte, sizeof texte, "%d", hz);
+    if (strcmp(texte, corps) != 0 || sim_moteur_definir_cadence(&sim.moteur, hz) != 0) {
+        repondre_erreur(c, "400 Bad Request");
+        return;
+    }
+    if (fi_ecrire(fichier_cadence, texte) != 0) journal("cadence du GPS non enregistree (%s)", fichier_cadence);
+    diffuser_sim();
+    repondre_erreur(c, "200 OK");
+}
+
+/* POST /reseau : priorite "wifi" ou "4g" */
+static void recevoir_priorite(client_t *c, const char *entetes)
+{
+    const char *corps = corps_reglage(c, entetes);
+    if (!corps) return;
     if (rs_definir_priorite(&reseau, rs_lire_priorite(corps), maintenant_ms()) != 0) {
         repondre_erreur(c, "400 Bad Request");
         return;
@@ -1077,12 +1137,17 @@ static void traiter_requete(client_t *c)
         recevoir_priorite(c, entetes);
         return;
     }
+    if (strcmp(methode, "POST") == 0 && strcmp(chemin, "/gps") == 0) {
+        recevoir_cadence(c, entetes);
+        return;
+    }
     if (strcmp(methode, "GET") != 0) {
         repondre_erreur(c, "405 Method Not Allowed");
         return;
     }
 
     if (strcmp(chemin, "/flux") == 0) {
+        c->kiosque = requete_param && strcmp(requete_param + 1, "kiosque") == 0;
         commencer_flux(c);
         return;
     }
@@ -1334,6 +1399,8 @@ int main(int argc, char **argv)
     /* Priorite gardee a cote de la boite noire (seul dossier inscriptible) */
     rs_init(&reseau, dossier_boite, rs_journal, NULL);
     reseau.bascule_active = bascule;
+    c4_init(&compteur_4g, dossier_boite, "/sys/class/net/usb0/statistics", "/proc/sys/kernel/random/boot_id");
+    fi_chemin(fichier_cadence, sizeof fichier_cadence, dossier_boite, "cadence_gps");
 
     kv_init(&kalman);
     trace_init(&trace, PAS_TRACE_M);
@@ -1341,6 +1408,8 @@ int main(int argc, char **argv)
     sim7600_init(&sim, port_sim, &rappels);
     if (sim_actif) {
         charger_env(fichier_env);
+        char cadence[8];
+        if (fi_lire(fichier_cadence, cadence, sizeof cadence)) sim_moteur_definir_cadence(&sim.moteur, atoi(cadence));
     } else {
         journal("module 4G/GPS desactive (--sans-sim)");
     }
@@ -1394,12 +1463,14 @@ int main(int argc, char **argv)
             ++n;
         }
 
-        if (poll(pf, n, 100) < 0 && errno != EINTR) {
+        /* GPS rapide : le module doit etre interroge jusqu'a 10 fois par seconde */
+        if (poll(pf, n, sim.moteur.gps_hz > 2 ? 20 : 100) < 0 && errno != EINTR) {
             perror("poll");
             break;
         }
         const uint64_t t = maintenant_ms();
         bn_tick(&boite, t);
+        c4_tick(&compteur_4g, t);
 
         if (pf[0].revents & POLLIN) {
             accepter();
@@ -1468,6 +1539,7 @@ int main(int argc, char **argv)
     }
     sim7600_fermer(&sim);
     rs_fermer(&reseau);
+    c4_fermer(&compteur_4g);
     close(fd_ecoute);
     if (fd_uart >= 0) {
         uart_fermer(fd_uart);

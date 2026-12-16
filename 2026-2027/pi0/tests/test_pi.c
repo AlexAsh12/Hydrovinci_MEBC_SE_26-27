@@ -13,6 +13,7 @@
 #include "carte_zones.h"
 #include "env.h"
 #include "kalman_vitesse.h"
+#include "compteur_4g.h"
 #include "reseau.h"
 #include "sim_analyse.h"
 #include "sim_moteur.h"
@@ -366,6 +367,8 @@ typedef struct {
     int nb_envoyes;
     char numero_saisie[24];
     int nb_cgpsinfo, nb_cmgs, nb_codes_pin;
+    uint64_t t;               /* heure du test */
+    int rapide, nb_arrets_gps, arret_muet, sans_cadence, figee;
 } faux_t;
 
 static faux_t faux;
@@ -417,6 +420,16 @@ static void faux_commande(const char *c)
     else if (!strcmp(c, "AT+CGPS=1")) {
         if (faux.gps_on) reponse(NULL, "ERROR");
         else { faux.gps_on = 1; reponse(NULL, "OK"); }
+    } else if (!strcmp(c, "AT+CGPS=0")) {
+        faux.gps_on = 0;
+        faux.nb_arrets_gps++;
+        reponse(NULL, "OK");
+        if (!faux.arret_muet) sortir("\r\n+CGPS: 0\r\n");
+    } else if (!strcmp(c, "AT+CGPSNMEARATE?")) {
+        reponse(faux.rapide ? "+CGPSNMEARATE: 1" : "+CGPSNMEARATE: 0", "OK");
+    } else if (!strncmp(c, "AT+CGPSNMEARATE=", 16)) {
+        if (faux.gps_on || faux.sans_cadence) reponse(NULL, "ERROR");
+        else { faux.rapide = c[16] == '1'; reponse(NULL, "OK"); }
     } else if (!strcmp(c, "AT+CPIN?")) {
         if (faux.carte == 0) reponse(NULL, "+CME ERROR: SIM not inserted");
         else reponse(faux.carte == 1 ? "+CPIN: READY" : "+CPIN: SIM PIN", "OK");
@@ -435,9 +448,15 @@ static void faux_commande(const char *c)
     } else if (!strcmp(c, "AT+CGPSINFO")) {
         faux.nb_cgpsinfo++;
         if (!faux.gps_on) reponse(NULL, "ERROR");
-        else reponse(faux.fix ? "+CGPSINFO: 4713.098000,N,00133.216000,W,261126,143205.0,12.0,9.7,87.5"
-                              : "+CGPSINFO: ,,,,,,,,",
-                     "OK");
+        else {
+            /* L'heure avance comme dans le vrai module : 1 ou 10 fois par seconde */
+            unsigned long d = (unsigned long)(faux.t / 100u);
+            if (!faux.rapide) d -= d % 10;
+            if (faux.figee) d = 0;
+            snprintf(l, sizeof l, "+CGPSINFO: 4713.098000,N,00133.216000,W,261126,14%02lu%02lu.%lu,12.0,9.7,87.5",
+                     d / 600 % 60, d / 10 % 60, d % 10);
+            reponse(faux.fix ? l : "+CGPSINFO: ,,,,,,,,", "OK");
+        }
     } else if (!strcmp(c, "AT+CMGL=\"ALL\"")) {
         if (!sim_prete()) return;
         /* Comme le vrai module : en-tete, texte, puis ligne vide avant OK */
@@ -542,6 +561,7 @@ static void tourner(uint64_t *t, uint64_t duree)
 {
     const uint64_t fin = *t + duree;
     for (; *t < fin; *t += 20) {
+        faux.t = *t;
         sim_moteur_tick(&moteur, *t);
         while (faux.ns > 0) {
             char copie[sizeof faux.sortie];
@@ -672,6 +692,41 @@ static void test_moteur(void)
     VERIF(sim_moteur_envoyer_sms(&moteur, "0612345678", "x", t) == 0);
     tourner(&t, 3000);
     VERIF(faux.nb_cmgs == 0);
+
+    /* Cadence du GPS : 1 par seconde par defaut, puis 10, 5 et retour */
+    nb_gps = 0;
+    tourner(&t, 10000);
+    VERIF(nb_gps >= 9 && nb_gps <= 11 && faux.nb_arrets_gps == 0);
+    VERIF(sim_moteur_definir_cadence(&moteur, 3) == -1 && moteur.gps_hz == 1);
+    VERIF(sim_moteur_definir_cadence(&moteur, 10) == 0);
+    tourner(&t, 3000);
+    VERIF(faux.rapide && faux.gps_on && faux.nb_arrets_gps == 1 && moteur.gps_fix);
+    nb_gps = 0;
+    tourner(&t, 10000);
+    VERIF(nb_gps >= 90 && nb_gps <= 101);
+    VERIF(sim_moteur_definir_cadence(&moteur, 5) == 0);   /* le module reste regle sur 10 */
+    nb_gps = 0;
+    tourner(&t, 10000);
+    VERIF(nb_gps >= 47 && nb_gps <= 51 && faux.nb_arrets_gps == 1);
+    faux.arret_muet = 1;                                   /* arret non annonce : delai */
+    VERIF(sim_moteur_definir_cadence(&moteur, 1) == 0);
+    tourner(&t, 8000);
+    VERIF(!faux.rapide && faux.gps_on && moteur.gps_fix);
+
+    /* GPS arrete qui redonne sa derniere position : perdue, puis retrouvee */
+    faux.figee = 1;
+    tourner(&t, 6000);
+    VERIF(!moteur.gps_fix && dernier_fix == 0);
+    faux.figee = 0;
+    tourner(&t, 2500);
+    VERIF(moteur.gps_fix && dernier_fix == 1);
+
+    /* Module qui refuse la cadence : 1 par seconde, sans insister */
+    faux.arret_muet = 0;
+    faux.sans_cadence = 1;
+    VERIF(sim_moteur_definir_cadence(&moteur, 10) == 0);
+    tourner(&t, 8000);
+    VERIF(moteur.gps_hz == 1 && faux.gps_on && moteur.gps_fix && faux.nb_arrets_gps == 3);
 
     /* Code PIN : essaye une seule fois */
     nouveau_faux(2);
@@ -847,7 +902,8 @@ static void test_reseau(void)
     VERIF(rs_4g_devant(RS_4G, RS_OK, RS_OK));
     VERIF(!rs_4g_devant(RS_4G, RS_OK, RS_COUPE));  /* antenne debranchee : Wi-Fi */
     VERIF(!rs_4g_devant(RS_4G, RS_OK, RS_ABSENT));
-    VERIF(rs_4g_devant(RS_4G, RS_COUPE, RS_COUPE));
+    VERIF(!rs_4g_devant(RS_4G, RS_COUPE, RS_COUPE));  /* rien ne marche : le Wi-Fi reste */
+    VERIF(rs_4g_devant(RS_4G, RS_ABSENT, RS_COUPE));
     VERIF(rs_4g_devant(RS_4G, RS_ABSENT, RS_INCONNU));
 
     VERIF(rs_lire_priorite("4g") == RS_4G);
@@ -929,6 +985,54 @@ static void test_reseau(void)
     VERIF(system(commande) == 0);
 }
 
+static void test_compteur_4g(void)
+{
+    char dossier[] = "/tmp/test_compteur_XXXXXX";
+    VERIF(mkdtemp(dossier) != NULL);
+    char rx[160], tx[160], demarrage[160], total[160], commande[160];
+    snprintf(rx, sizeof rx, "%s/rx_bytes", dossier);
+    snprintf(tx, sizeof tx, "%s/tx_bytes", dossier);
+    snprintf(demarrage, sizeof demarrage, "%s/boot_id", dossier);
+    snprintf(total, sizeof total, "%s/octets_4g", dossier);
+    ecrire_fichier(demarrage, "aaaa-1\n");
+    ecrire_fichier(rx, "1000\n");
+    ecrire_fichier(tx, "500\n");
+    static compteur_4g_t c;
+    c4_init(&c, dossier, dossier, demarrage);
+    VERIF(c.total == 1500);                 /* deja passe depuis le demarrage */
+    c4_tick(&c, 100000);
+    TEXTE(lire_tout(total), "1500 1500 aaaa-1\n");
+    ecrire_fichier(rx, "5000000000\n");    /* plus de 4 Go */
+    c4_tick(&c, 102000);
+    VERIF(c.total == 1500);                 /* trop tot */
+    c4_tick(&c, 106000);
+    VERIF(c.total == 5000000500ull);
+    c4_fermer(&c);
+
+    /* Service relance : rien n'est compte deux fois */
+    ecrire_fichier(tx, "700\n");
+    c4_init(&c, dossier, dossier, demarrage);
+    VERIF(c.total == 5000000700ull);
+    /* Module rebranche : le noyau repart de zero */
+    ecrire_fichier(rx, "10\n");
+    ecrire_fichier(tx, "20\n");
+    c4_tick(&c, 1000);
+    VERIF(c.total == 5000000730ull);
+    c4_fermer(&c);
+    /* Pi redemarree : tout ce que dit le noyau est nouveau, meme si c'est plus */
+    ecrire_fichier(demarrage, "bbbb-2\n");
+    ecrire_fichier(rx, "100\n");
+    c4_init(&c, dossier, dossier, demarrage);
+    VERIF(c.total == 5000000850ull);
+
+    /* Module absent : total garde, pas d'erreur */
+    VERIF(remove(rx) == 0);
+    c4_tick(&c, 1000);
+    VERIF(c.total == 5000000850ull);
+    snprintf(commande, sizeof commande, "rm -rf '%s'", dossier);
+    VERIF(system(commande) == 0);
+}
+
 int main(int argc, char **argv)
 {
     bavard = argc > 1 && strcmp(argv[1], "-v") == 0;
@@ -941,6 +1045,7 @@ int main(int argc, char **argv)
     test_moteur();
     test_boite_noire();
     test_reseau();
+    test_compteur_4g();
     printf("%d verifications, %d echec(s)\n", verifs, echecs);
     return echecs ? 1 : 0;
 }

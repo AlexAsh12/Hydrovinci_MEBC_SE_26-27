@@ -18,6 +18,8 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "fichier.h"
+
 #define DELAI_NMCLI_MS 15000u
 
 static const char *const cibles[] = {"1.1.1.1", "9.9.9.9", "8.8.8.8"};
@@ -76,7 +78,9 @@ static int utilisable(int etat)
 int rs_4g_devant(int priorite, int etat_wifi, int etat_4g)
 {
     if (priorite == RS_4G) {
-        return utilisable(etat_4g) || !utilisable(etat_wifi);
+        /* Aucun des deux n'a Internet : le Wi-Fi reste devant, il revient en
+         * quelques secondes quand une borne l'accepte de nouveau */
+        return utilisable(etat_4g) || etat_wifi == RS_ABSENT;
     }
     return !utilisable(etat_wifi) && utilisable(etat_4g);
 }
@@ -131,35 +135,10 @@ static void noter(reseau_t *r, const char *format, ...)
 
 static void charger_priorite(reseau_t *r)
 {
-    if (!r->fichier_priorite[0]) return;
-    const int fd = open(r->fichier_priorite, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return;  /* jamais choisi : Wi-Fi */
     char texte[32];
-    const ssize_t n = read(fd, texte, sizeof texte - 1);
-    close(fd);
-    if (n <= 0) return;
-    texte[n] = '\0';
+    if (!fi_lire(r->fichier_priorite, texte, sizeof texte)) return;  /* jamais choisi : Wi-Fi */
     const int p = rs_lire_priorite(texte);
     if (p >= 0) r->priorite = p;
-}
-
-static int garder_priorite(reseau_t *r)
-{
-    if (!r->fichier_priorite[0]) return 0;
-    char provisoire[sizeof r->fichier_priorite + 8];
-    const int k = snprintf(provisoire, sizeof provisoire, "%s.tmp", r->fichier_priorite);
-    if (k < 0 || (size_t)k >= sizeof provisoire) return -1;
-    const int fd = open(provisoire, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0640);
-    if (fd < 0) return -1;
-    const char *texte = r->priorite == RS_4G ? "4g\n" : "wifi\n";
-    const size_t n = strlen(texte);
-    const int ok = write(fd, texte, n) == (ssize_t)n && fsync(fd) == 0;
-    close(fd);
-    if (!ok || rename(provisoire, r->fichier_priorite) != 0) {
-        unlink(provisoire);
-        return -1;
-    }
-    return 0;
 }
 
 void rs_init(reseau_t *r, const char *dossier, rs_journal_t journal, void *ctx)
@@ -177,10 +156,7 @@ void rs_init(reseau_t *r, const char *dossier, rs_journal_t journal, void *ctx)
     r->ctx = ctx;
     r->fichier_routes = "/proc/net/route";
     r->bascule_active = 1;
-    if (dossier && dossier[0]) {
-        const int k = snprintf(r->fichier_priorite, sizeof r->fichier_priorite, "%s/priorite_reseau", dossier);
-        if (k < 0 || (size_t)k >= sizeof r->fichier_priorite) r->fichier_priorite[0] = '\0';
-    }
+    fi_chemin(r->fichier_priorite, sizeof r->fichier_priorite, dossier, "priorite_reseau");
     charger_priorite(r);
     r->devant_4g = rs_4g_devant(r->priorite, r->etat[RS_WIFI], r->etat[RS_4G]);
 }
@@ -192,11 +168,11 @@ int rs_definir_priorite(reseau_t *r, int priorite, uint64_t t)
         r->priorite = priorite;
         noter(r, "reseau : priorite %s", noms_liens[priorite]);
     }
-    if (garder_priorite(r) != 0) {
+    if (fi_ecrire(r->fichier_priorite, r->priorite == RS_4G ? "4g\n" : "wifi\n") != 0) {
         noter(r, "reseau : priorite non enregistree (%s)", r->fichier_priorite);
     }
     r->derniere_bascule = 0;  /* applique tout de suite */
-    r->prochain_test = t;     /* et reteste les deux liens */
+    r->prochain_test = r->prochain_complet = t;  /* et reteste les deux liens */
     return 0;
 }
 
@@ -365,11 +341,15 @@ int rs_tick(reseau_t *r, uint64_t t)
     }
     suivre_tests(r, t);
     if (t >= r->prochain_test) {
-        r->prochain_test = t + RS_PERIODE_TEST_MS;
+        /* Wi-Fi coupe : reteste souvent, pour ne pas attendre 40 s son retour
+         * (pas la 4G : chaque test compte dans le forfait) */
+        const int vite = r->etat[RS_WIFI] == RS_COUPE && t < r->prochain_complet;
+        if (!vite) r->prochain_complet = t + RS_PERIODE_TEST_MS;
         ++r->cible;
         for (int i = 0; i < RS_NB; ++i) {
-            if (r->etat[i] != RS_ABSENT && r->fd_test[i] < 0) lancer_test(r, i, t);
+            if (r->etat[i] != RS_ABSENT && r->fd_test[i] < 0 && (i == RS_WIFI || !vite)) lancer_test(r, i, t);
         }
+        r->prochain_test = r->etat[RS_WIFI] == RS_COUPE ? t + RS_PERIODE_RETOUR_MS : r->prochain_complet;
     }
 
     r->devant_4g = rs_4g_devant(r->priorite, r->etat[RS_WIFI], r->etat[RS_4G]);

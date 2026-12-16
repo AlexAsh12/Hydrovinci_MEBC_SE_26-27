@@ -5,10 +5,10 @@
 <meta name="google" content="notranslate">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Hydrovinci SE</title>
-<link rel="stylesheet" href="/tableau.css">
-<script src="/bateau.js" defer></script>
-<script src="/carte.js" defer></script>
-<script src="/tableau.js" defer></script>
+<link rel="stylesheet" href="tableau.css">
+<script src="bateau.js" defer></script>
+<script src="carte.js" defer></script>
+<script src="tableau.js" defer></script>
 </head>
 <body>
 <header class="barre">
@@ -27,17 +27,6 @@
 
 <div id="alerte" class="alerte" hidden></div>
 <div id="message" class="message" hidden></div>
-<form id="envoi-sol" class="envoi-sol" autocomplete="off">
-  <input id="texte-sol" maxlength="150" placeholder="Message au pilote (affiché 30 s)" aria-label="Message au pilote">
-  <button type="submit">Envoyer</button>
-  <span id="envoi-etat" class="envoi-etat"></span>
-</form>
-<div id="choix-reseau" class="choix-reseau">
-  <span>Internet en priorité :</span>
-  <button type="button" data-priorite="wifi">Wi-Fi</button>
-  <button type="button" data-priorite="4g">4G</button>
-  <span id="reseau-etat" class="reseau-etat">l'autre lien prend le relais s'il n'a pas Internet</span>
-</div>
 
 <main class="grille">
   <section class="panneau vitesse" id="p-vitesse">

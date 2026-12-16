@@ -7,7 +7,7 @@
  * Ce qu'il fait tout seul, une fois le port ouvert :
  *   - configure le module (echo coupe, erreurs en clair, GPS allume)
  *   - surveille la carte SIM (code PIN du .env si demande, une seule fois)
- *   - demande la position GPS chaque seconde (AT+CGPSINFO)
+ *   - demande la position GPS (AT+CGPSINFO), 1 a 10 fois par seconde
  *   - releve les SMS recus (notification +CMTI et toutes les 15 s), puis
  *     les efface de la carte SIM
  *   - envoie les SMS en file d'attente quand le reseau est la
@@ -55,6 +55,7 @@ typedef struct {
     int techno;               /* AT+COPS, -1 inconnue */
     int gps_actif;            /* le module repond a AT+CGPSINFO */
     int gps_fix;
+    int gps_hz;               /* positions par seconde demandees : 1, 2, 5 ou 10 */
     uint32_t sms_envoyes, sms_echecs, sms_recus;
 
     /* Interne */
@@ -79,6 +80,11 @@ typedef struct {
     uint64_t proch_gps, proch_gps_on, proch_cmgl, proch_csq, proch_creg, proch_cops, proch_cpin,
         proch_init_sms;
     uint64_t dernier_fix;
+    int nmea_rapide;          /* module regle sur 10 calculs par seconde ; -1 inconnu */
+    int etape_cadence;        /* 1 arret du GPS, 2 reglage, 3 relance ; 0 rien a faire */
+    int cadence_voulue;       /* nmea_rapide en cours de reglage */
+    uint64_t proch_cadence;
+    char ligne_gps[96];       /* derniere reponse a AT+CGPSINFO */
     int creg_suivant;         /* alterne CREG / CEREG */
 
     struct {
@@ -106,6 +112,9 @@ typedef struct {
 void sim_moteur_init(sim_moteur_t *m, const sim_rappels_t *r);
 /* Code PIN de la carte (facultatif, vide = aucun) */
 void sim_moteur_definir_pin(sim_moteur_t *m, const char *pin);
+/* Positions GPS par seconde : 1, 2, 5 ou 10 ; -1 si autre valeur. Passer de 1
+ * a plus (ou l'inverse) coupe le GPS quelques secondes. */
+int sim_moteur_definir_cadence(sim_moteur_t *m, int hz);
 
 /* Le port AT vient d'etre ouvert / a disparu */
 void sim_moteur_ouvert(sim_moteur_t *m, uint64_t t);
