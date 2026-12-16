@@ -77,7 +77,7 @@ window.Carte = (function () {
           if (v.etat !== 'charge') tuiles.delete(k);
         }
       }
-      fetch('/tuiles/' + cle + '.png')
+      fetch('tuiles/' + cle + '.png')
         .then((r) => {
           if (r.status === 404) { t.etat = 'absente'; return null; }
           if (!r.ok) throw new Error(String(r.status));

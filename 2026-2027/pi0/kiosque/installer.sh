@@ -4,6 +4,7 @@
 #   - module 4G/GPS SIM7600 en USB laisse a tableau_bord (pas a ModemManager)
 #   - compile tableau_bord et le lance au demarrage (service systemd)
 #   - laisse tableau_bord choisir la priorite Wi-Fi / 4G (regle polkit)
+#   - Wi-Fi sans mise en veille ni saut d'une borne a l'autre
 #   - affiche la page en plein ecran sur le HDMI des la mise sous tension
 #     (connexion automatique sur tty1 + cage + Chromium)
 #
@@ -78,6 +79,13 @@ polkit.addRule(function(action, subject) {
 });
 EOF
 chmod 644 /etc/polkit-1/rules.d/50-hydrovinci-reseau.rules
+
+echo "== Wi-Fi stable"
+# La puce Wi-Fi saute d'elle-meme d'une borne a l'autre, et sa mise en veille
+# ajoute des pertes : la liaison avec le serveur sol tombait sans arret.
+mkdir -p /etc/NetworkManager/conf.d
+printf '[connection]\nwifi.powersave=2\n' > /etc/NetworkManager/conf.d/50-hydrovinci-wifi.conf
+echo 'options brcmfmac roamoff=1' > /etc/modprobe.d/hydrovinci-wifi.conf   # au prochain demarrage
 
 echo "== Demarrage plus rapide"
 # cloud-init n'a servi qu'au premier demarrage (reglages de Raspberry Pi

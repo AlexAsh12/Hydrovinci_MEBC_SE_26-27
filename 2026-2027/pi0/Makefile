@@ -11,7 +11,7 @@ DURCI   := -D_FORTIFY_SOURCE=2 -fstack-protector-strong -fPIE -pie -Wl,-z,relro,
 
 # Modules sans materiel (testes par test_pi) et module SIM7600 (USB)
 MODULES := src/env.c src/sim_analyse.c src/kalman_vitesse.c src/trace.c src/sms_commandes.c src/sim_moteur.c \
-	src/carte_zones.c src/boite_noire.c src/reseau.c
+	src/carte_zones.c src/boite_noire.c src/reseau.c src/fichier.c src/compteur_4g.c
 ENTETES := $(MODULES:.c=.h) src/sim7600.h src/uart.h $(PROTO)/protocole.h
 
 all: liaison_esp32 tableau_bord

@@ -206,11 +206,12 @@ Au sol : installer Tailscale sur le PC, se connecter au même compte, puis
 
 | | |
 |---|---|
-| Tableau de bord + message au pilote | `http://hydro-mebc/` |
+| Copie de l'écran du bateau | `http://hydro-mebc/` |
 | SSH | `ssh hydro@hydro-mebc` |
 
-- Message au pilote : champ en haut de la page (absent de l'écran du
-  bateau). Il s'affiche 30 s en bandeau, comme un SMS.
+- La page est la copie de l'écran du bateau, sans aucune commande. Message
+  au pilote, priorité Wi-Fi / 4G et cadence du GPS se règlent dans la
+  console du serveur sol. Un message s'affiche 30 s en bandeau, comme un SMS.
 - Données : environ 6 Mo par heure avec la page ouverte au sol (les
   tuiles de carte restent en cache un jour), presque rien sinon.
 - Revenir au mode USB d'origine du module (sans `usb0`) : envoyer
@@ -222,15 +223,16 @@ En haut de la page : **Internet : Wi-Fi** ou **Internet : 4G**, le lien
 qui porte Internet en ce moment (à ne pas confondre avec **SIM 4G ▂▄▆█**,
 l'état du module sur le réseau mobile). Au survol : l'état de chaque lien.
 
-Sous le message au pilote (absent de l'écran du bateau) : **Internet en
-priorité : Wi-Fi | 4G**. Les deux liens restent connectés, seul l'ordre
+Dans la console du serveur sol : **priorité Wi-Fi ou 4G**. Les deux liens restent connectés, seul l'ordre
 change, donc tout (Tailscale, station au sol, SMS) marche par l'un comme
 par l'autre :
 
 - la Pi teste Internet sur chaque lien toutes les 20 s (~500 octets) ;
 - si le lien prioritaire n'a plus Internet (deux tests ratés, ~40 s),
   l'autre prend le relais : **Internet : Wi-Fi (secours)** en orange ;
-- il reprend la main dès qu'il remarche (deux tests réussis) ;
+- il reprend la main dès qu'il remarche (deux tests réussis ; un Wi-Fi
+  coupé est retesté toutes les 5 s) ;
+- si aucun des deux n'a Internet, le Wi-Fi reste devant ;
 - le choix est gardé après un redémarrage.
 
 Priorité 4G : tout le trafic passe par la SIM (forfait), ~6 Mo par heure

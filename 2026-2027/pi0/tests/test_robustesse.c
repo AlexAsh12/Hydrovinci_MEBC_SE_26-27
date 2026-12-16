@@ -255,6 +255,10 @@ static size_t plausible(char *t, size_t taille)
     else if (commence(c, "AT+CGPSINFO")) {
         AJOUT(entre(3) ? "\r\n+CGPSINFO: 4344.100000,N,00725.400000,E,261126,143205.0,5.0,4.2,87.0\r\n\r\nOK\r\n"
                        : "\r\n+CGPSINFO: ,,,,,,,,\r\n\r\nOK\r\n");
+    } else if (commence(c, "AT+CGPSNMEARATE?")) {
+        AJOUT(entre(2) ? "\r\n+CGPSNMEARATE: 1\r\n\r\nOK\r\n" : "\r\n+CGPSNMEARATE: 0\r\n\r\nOK\r\n");
+    } else if (commence(c, "AT+CGPS=0")) {
+        AJOUT(entre(3) ? "\r\nOK\r\n\r\n+CGPS: 0\r\n" : "\r\nOK\r\n");
     } else if (commence(c, "AT+CMGL")) {
         AJOUT("\r\n");
         for (int i = (int)entre(4); i > 0; --i) {
@@ -323,6 +327,7 @@ static void moteur_fou(void)
         }
         case 4: t -= entre(50); break;              /* horloge relue un peu avant */
         case 5: t += 3600000u; break;               /* une heure sans rien */
+        case 6: sim_moteur_definir_cadence(&moteur, (int)entre(12)); break;
         default: break;
         }
         /* Trois fois sur quatre une reponse vraisemblable, sinon n'importe quoi */
@@ -337,7 +342,8 @@ static void moteur_fou(void)
         VERIF(moteur.ligne_len < sizeof moteur.ligne);
         VERIF(moteur.carte <= SIM_CARTE_ABSENTE && moteur.modem <= SIM_MODEM_PRET);
         VERIF(moteur.rssi >= -1 && moteur.rssi <= 31);
-        VERIF(moteur.etape_init >= 0 && moteur.etape_init <= 3 && moteur.etape_sms >= 0 && moteur.etape_sms <= 5);
+        VERIF(moteur.etape_init >= 0 && moteur.etape_init <= 4 && moteur.etape_sms >= 0 && moteur.etape_sms <= 5);
+        VERIF(moteur.etape_cadence >= 0 && moteur.etape_cadence <= 3 && moteur.gps_hz >= 1 && moteur.gps_hz <= 10);
         VERIF(memchr(moteur.operateur, '\0', sizeof moteur.operateur) != NULL);
         for (int i = 0; i < moteur.nb_file; ++i) VERIF(sa_numero_valide(moteur.file[i].numero));
         if (moteur.modem == SIM_MODEM_ABSENT) VERIF(!moteur.gps_fix && moteur.cmd == 0);

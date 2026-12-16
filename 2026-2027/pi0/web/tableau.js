@@ -13,7 +13,10 @@
 (function () {
   const $ = (id) => document.getElementById(id);
 
-  if (new URLSearchParams(location.search).has('kiosque')) {
+  /* Ecran du bateau (souris cachee). Sans ?kiosque : la meme page, vue du sol.
+   * Adresses relatives : la console du serveur sol la sert aussi, sous /ecran/ */
+  const kiosque = new URLSearchParams(location.search).has('kiosque');
+  if (kiosque) {
     document.documentElement.classList.add('kiosque');
   }
 
@@ -398,31 +401,6 @@
     classe(el, 'attention', !ok);
     el.title = 'Wi-Fi : ' + etatLien(m.wifi) + ' · 4G : ' + etatLien(m['4g']) +
       ' · priorité ' + NOMS_LIEN[m.priorite] + (m.bascule ? '' : ' · bascule impossible (relancer kiosque/installer.sh)');
-
-    for (const b of document.querySelectorAll('#choix-reseau button')) classe(b, 'choisi', b.dataset.priorite === m.priorite);
-    const autre = m.priorite === 'wifi' ? '4g' : 'wifi';
-    let explication = "l'autre lien prend le relais s'il n'a pas Internet", alerte = false;
-    if (!m.bascule) { explication = 'bascule impossible : relancer sudo ./kiosque/installer.sh'; alerte = true; }
-    else if (m[m.priorite] === 0 || m[m.priorite] === -1) {
-      explication = NOMS_LIEN[m.priorite] + ' ' + etatLien(m[m.priorite]) +
-        (m[autre] === 1 ? ' : ' + NOMS_LIEN[autre] + ' utilisé' : '');
-      alerte = true;
-    }
-    const e = $('reseau-etat');
-    texte(e, explication);
-    classe(e, 'attention', alerte);
-  }
-
-  for (const b of document.querySelectorAll('#choix-reseau button')) {
-    b.addEventListener('click', () => {
-      texte($('reseau-etat'), 'changement…');
-      fetch('/reseau', {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8', 'X-Hydrovinci': '1' },
-        body: b.dataset.priorite,
-      }).then((r) => { if (!r.ok) throw new Error(r.status); })
-        .catch((err) => texte($('reseau-etat'), 'échec (' + err.message + ')'));
-    });
   }
 
   /* Pourquoi pas de vitesse / pas de carte */
@@ -447,30 +425,10 @@
     finMessage = performance.now() + 30000;
   }
 
-  /* Station au sol (page ouverte a distance par Tailscale) : message au
-   * pilote. Formulaire cache sur l'ecran du bateau (?kiosque). */
-  $('envoi-sol').addEventListener('submit', (e) => {
-    e.preventDefault();
-    const champ = $('texte-sol');
-    const etat = $('envoi-etat');
-    const message = champ.value.trim();
-    if (!message) return;
-    texte(etat, 'envoi…');
-    fetch('/message', {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain;charset=utf-8', 'X-Hydrovinci': '1' },
-      body: message,
-    }).then((r) => {
-      if (!r.ok) throw new Error(r.status);
-      champ.value = '';
-      texte(etat, 'affiché au pilote');
-    }).catch((err) => texte(etat, 'échec (' + err.message + ')'));
-  });
-
   /* Envoye a chaque (re)connexion au serveur : zones de carte et trace complete */
   function surCarte(m) {
     carte.definirZones(m.zones);
-    fetch('/trace', { cache: 'no-store' })
+    fetch('trace', { cache: 'no-store' })
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => { if (d && Array.isArray(d.points)) carte.chargerTrace(d.points); })
       .catch(() => {});
@@ -552,7 +510,7 @@
   }
 
   function connecter() {
-    const flux = new EventSource('/flux');
+    const flux = new EventSource(kiosque ? 'flux?kiosque' : 'flux');
     flux.onmessage = surMessage;
     flux.onerror = () => etatLiaison('Serveur injoignable', 'perdu');
     // EventSource se reconnecte tout seul (retry: 1000 envoye par le serveur)
