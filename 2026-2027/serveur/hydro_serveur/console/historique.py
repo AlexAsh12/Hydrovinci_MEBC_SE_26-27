@@ -243,8 +243,10 @@ def lot_csv(conn, sorte: str, debut_ms: int, fin_ms: int, apres: tuple[int, int]
     cols = _colonnes_csv(sorte)
     suite, params = "", [debut_ms, fin_ms]
     if apres is not None:
+        # borne basse de l'index a la position d'avant : sinon chaque lot relit tout le
+        # debut de la periode (export quadratique)
         suite = " AND (ts, rowid) > (?, ?)"
-        params += list(apres)
+        params = [max(debut_ms, apres[0]), fin_ms, *apres]
     lignes = conn.execute(
         f"SELECT ts, rowid, source, {', '.join(cols)} FROM {sorte} "
         f"WHERE ts BETWEEN ? AND ?{suite} ORDER BY ts, rowid LIMIT ?",

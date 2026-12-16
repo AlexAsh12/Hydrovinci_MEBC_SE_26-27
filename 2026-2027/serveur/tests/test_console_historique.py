@@ -369,3 +369,27 @@ def test_bms_hors_ligne_ignore(tmp_path, _base):
     assert historique.instant(conn, T0 + 999 * 100 + 50)["bms1"]["ok"] == 1
     hors_ligne = historique.instant(conn, T0 + 998 * 100 + 50)["bms1"]
     assert hors_ligne == {"t": "bms", "ts": T0 + 998 * 100, "id": 1, "ok": 0}
+
+
+def test_csv_lot_ne_relit_pas_le_debut(tmp_path, _base):
+    """Chaque lot de l'export part de la position du lot d'avant dans l'index : le travail
+    de sqlite (instructions comptees, pas le temps) est le meme au premier et au dernier
+    lot. Sinon l'export est quadratique en la longueur de la periode."""
+    conn = _base(tmp_path, _imus(20 * historique.LOT_CSV, pas=1))
+    pas_vm = 0
+
+    def compter():
+        nonlocal pas_vm
+        pas_vm += 1
+        return 0
+    conn.set_progress_handler(compter, 100)
+    travail, apres = [], None
+    while True:
+        pas_vm = 0
+        _, apres = historique.lot_csv(conn, "imu", T0, T0 + 10**6, apres, "Europe/Paris")
+        if apres is None:
+            break
+        travail.append(pas_vm)
+    conn.set_progress_handler(None, 0)
+    assert len(travail) == 20
+    assert travail[-1] < 2 * travail[0], travail
