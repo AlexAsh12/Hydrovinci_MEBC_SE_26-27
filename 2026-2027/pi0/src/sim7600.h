@@ -3,12 +3,14 @@
  * Trouve tout seul le port AT parmi les ports serie USB du module
  * (/dev/serial/by-id/usb-SimTech...), le surveille et le rouvre s'il est
  * debranche puis rebranche : aucune configuration, et le reste du tableau
- * de bord continue sans lui. Le dialogue AT est dans sim_moteur.c. */
+ * de bord continue sans lui. Le dialogue AT est dans sim_moteur.c. Le port
+ * NMEA du module, juste avant, donne les satellites captes (satellites.c). */
 #ifndef SIM7600_H
 #define SIM7600_H
 
 #include <stdint.h>
 
+#include "satellites.h"
 #include "sim_moteur.h"
 
 #define SIM7600_MAX_CANDIDATS 8
@@ -27,6 +29,9 @@ typedef struct {
     char reponse[128];
     size_t nr;
     int absent_signale;
+    satellites_t satellites;
+    int fd_nmea;
+    uint64_t prochain_nmea;           /* prochain essai d'ouverture */
 } sim7600_t;
 
 /* chemin_force : port AT impose (option --sim-port), NULL = recherche auto */

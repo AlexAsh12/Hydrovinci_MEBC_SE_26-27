@@ -15,6 +15,7 @@
 #include "kalman_vitesse.h"
 #include "compteur_4g.h"
 #include "reseau.h"
+#include "satellites.h"
 #include "sim_analyse.h"
 #include "sim_moteur.h"
 #include "sms_commandes.h"
@@ -1033,6 +1034,38 @@ static void test_compteur_4g(void)
     VERIF(system(commande) == 0);
 }
 
+/* Phrases relevees sur le module, a l'interieur puis pres d'une fenetre */
+static void test_satellites(void)
+{
+    satellites_t s;
+    sat_init(&s);
+    const char *muet = "$GPGGA,,,,,,0,,,,,,,,*66\r\n";
+    const char *un = "$GPGSV,1,1,01,10,,,31,1*66\r\n";
+    const char *gps = "$GPGSV,2,1,07,10,17,049,25,32,35,073,22,01,59,291,,02,79,004,,1*61\r\n"
+                      "$GPGSV,2,2,07,03,28,223,,08,52,168,,14,23,293,,1*55\r\n";
+    const char *beidou = "$BDGSV,2,1,06,21,55,078,32,02,01,097,,06,,,,09,17,039,,0,4*5A\r\n"
+                         "$BDGSV,2,2,06,13,29,298,,14,59,135,,0,4*6E\r\n";
+    VERIF(sat_captes(&s, 1000) == -1);               /* rien recu : on ne sait pas */
+    sat_recevoir(&s, muet, strlen(muet), 1000);
+    VERIF(sat_captes(&s, 1000) == 0);                /* il parle, mais ne capte rien */
+    sat_recevoir(&s, un, strlen(un), 2000);
+    VERIF(sat_captes(&s, 2000) == 1);
+    for (const char *p = gps; *p; ++p) sat_recevoir(&s, p, 1, 3000);   /* octet par octet */
+    VERIF(sat_captes(&s, 3000) == 2);                /* 7 annonces, 2 captes */
+    sat_recevoir(&s, beidou, strlen(beidou), 3000);
+    VERIF(sat_captes(&s, 3000) == 3);
+    /* serie incomplete, somme fausse, ligne trop longue : rien ne change */
+    sat_recevoir(&s, gps + 69, strlen(gps + 69), 3100);
+    sat_recevoir(&s, "$GPGSV,1,1,01,10,,,31,1*67\r\n", 28, 3100);
+    for (int i = 0; i < 300; ++i) sat_recevoir(&s, "$", 1, 3100);
+    sat_recevoir(&s, "\r\n", 2, 3100);
+    VERIF(sat_captes(&s, 3100) == 3);
+    sat_recevoir(&s, muet, strlen(muet), 3000 + SAT_PERIME_MS);
+    VERIF(sat_captes(&s, 3000 + SAT_PERIME_MS) == 3);
+    VERIF(sat_captes(&s, 3001 + SAT_PERIME_MS) == 0);       /* plus de GSV : plus rien capte */
+    VERIF(sat_captes(&s, 3001 + 2 * SAT_PERIME_MS) == -1);  /* le module se tait */
+}
+
 int main(int argc, char **argv)
 {
     bavard = argc > 1 && strcmp(argv[1], "-v") == 0;
@@ -1046,6 +1079,7 @@ int main(int argc, char **argv)
     test_boite_noire();
     test_reseau();
     test_compteur_4g();
+    test_satellites();
     printf("%d verifications, %d echec(s)\n", verifs, echecs);
     return echecs ? 1 : 0;
 }

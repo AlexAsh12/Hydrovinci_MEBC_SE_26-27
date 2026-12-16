@@ -17,6 +17,7 @@
 #define PERIODE_RECHERCHE_MS 3000u
 #define DELAI_SONDAGE_MS 600u
 #define ATTENTE_APRES_PERTE_MS 2000u
+#define PERIODE_NMEA_MS 10000u
 
 __attribute__((format(printf, 2, 3)))
 static void noter(sim7600_t *s, const char *format, ...)
@@ -129,11 +130,49 @@ static void fermer_fd(sim7600_t *s)
     s->sondage = 0;
 }
 
+static void fermer_nmea(sim7600_t *s)
+{
+    if (s->fd_nmea >= 0) uart_fermer(s->fd_nmea);
+    s->fd_nmea = -1;
+}
+
+/* Le port NMEA est l'interface juste avant celle des commandes : if03 si elles
+ * sont sur if04. Renvoie 0 si le nom du port ne le dit pas (--sim-port). */
+static int chemin_nmea(const char *commandes, char *sortie, size_t taille)
+{
+    const char *p = strstr(commandes, "-if");
+    if (!p || !isdigit((unsigned char)p[3]) || !isdigit((unsigned char)p[4])) return 0;
+    const int i = (p[3] - '0') * 10 + (p[4] - '0') - 1;
+    if (i < 0) return 0;
+    const int n = snprintf(sortie, taille, "%.*s-if%02d%s", (int)(p - commandes), commandes, i, p + 5);
+    return n > 0 && (size_t)n < taille;
+}
+
+/* Lu a chaque tour de boucle : le port garde largement ce qui arrive entre deux */
+static void lire_nmea(sim7600_t *s, uint64_t t)
+{
+    if (s->fd_nmea < 0) {
+        char chemin[SIM7600_TAILLE_CHEMIN];
+        if (t < s->prochain_nmea) return;
+        s->prochain_nmea = t + PERIODE_NMEA_MS;
+        if (!chemin_nmea(s->chemin, chemin, sizeof chemin) || access(chemin, R_OK | W_OK) != 0) return;
+        s->fd_nmea = uart_ouvrir(chemin, 115200);
+        if (s->fd_nmea < 0) return;
+        uart_vider_reception(s->fd_nmea);
+        sat_init(&s->satellites);
+    }
+    char tampon[2048];
+    const ssize_t n = read(s->fd_nmea, tampon, sizeof tampon);
+    if (n > 0) sat_recevoir(&s->satellites, tampon, (size_t)n, t);
+    else if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) fermer_nmea(s);
+}
+
 /* Port perdu (debranche, erreur, module muet) */
 static void perdre(sim7600_t *s, const char *raison, uint64_t t)
 {
     const int adopte = s->fd >= 0 && !s->sondage;
     fermer_fd(s);
+    fermer_nmea(s);
     if (adopte) {
         noter(s, "SIM7600 : %s, nouvelle recherche", raison);
         sim_moteur_ferme(&s->moteur);
@@ -177,7 +216,7 @@ static void essayer_suivant(sim7600_t *s, uint64_t t)
 void sim7600_init(sim7600_t *s, const char *chemin_force, const sim_rappels_t *r)
 {
     memset(s, 0, sizeof *s);
-    s->fd = -1;
+    s->fd = s->fd_nmea = -1;
     s->chemin_force = chemin_force;
     if (r) s->util = *r;
     const sim_rappels_t interne = {s, ecrire_port, sur_gps, sur_sms, journal};
@@ -213,6 +252,7 @@ void sim7600_lire(sim7600_t *s, short revents, uint64_t t)
         if (strstr(s->reponse, "OK\r")) {  /* reponse finale "\r\nOK\r\n" */
             s->sondage = 0;
             s->absent_signale = 0;
+            s->prochain_nmea = t;
             noter(s, "SIM7600 : port de commandes %s", s->chemin);
             uart_vider_reception(s->fd);
             sim_moteur_ouvert(&s->moteur, t);
@@ -233,6 +273,7 @@ void sim7600_tick(sim7600_t *s, uint64_t t)
     }
     if (s->fd >= 0) {
         sim_moteur_tick(&s->moteur, t);
+        lire_nmea(s, t);
         if (sim_moteur_muet(&s->moteur)) perdre(s, "ne repond plus", t);
         return;
     }
@@ -245,5 +286,6 @@ void sim7600_tick(sim7600_t *s, uint64_t t)
 void sim7600_fermer(sim7600_t *s)
 {
     fermer_fd(s);
+    fermer_nmea(s);
     sim_moteur_ferme(&s->moteur);
 }
