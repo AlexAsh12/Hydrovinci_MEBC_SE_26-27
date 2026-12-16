@@ -8,7 +8,7 @@ from starlette.testclient import TestClient
 
 from hydro_serveur.collecteur import maintenant_ms
 from hydro_serveur.config import charger_console
-from hydro_serveur.console import base_console, invitation
+from hydro_serveur.console import acces, base_console, invitation
 from hydro_serveur.console.acces import (
     DUREE_DEFI_MS, DUREE_INVITATION_MS, DUREE_SESSION_MS, INACTIVITE_MS, creer_invitation)
 from hydro_serveur.console.app import creer_app
@@ -516,3 +516,26 @@ def test_commande_invitation_refuse_root(tmp_path, capsys, monkeypatch):
     assert not list(tmp_path.rglob("console.db*"))
     monkeypatch.setattr(invitation.os, "geteuid", lambda: 1000, raising=False)
     assert invitation.main(["--config", str(conf), "--nom", "Alice"]) == 0
+
+
+def test_session_vu_ecrit_au_plus_une_fois_par_minute(tmp_path):
+    """Pas une ecriture de console.db par requete : vu_ms n'est remis a jour que s'il a
+    plus de 60 s ; la regle d'inactivite reste juste a 60 s pres."""
+    conn = base_console.ouvrir(tmp_path / "console.db")
+    try:
+        t = 1_800_000_000_000
+        jeton = acces.ouvrir_session(conn, acces.creer_membre(conn, "Alice", t), t)
+
+        def vu():
+            return conn.execute("SELECT vu_ms FROM sessions").fetchone()[0]
+        ecritures = conn.total_changes
+        for k in range(1, 61):                         # une requete par seconde, 60 s
+            assert acces.session(conn, jeton, t + k * 1000) is not None
+        assert conn.total_changes == ecritures and vu() == t
+        assert acces.session(conn, jeton, t + 61_000) is not None
+        assert vu() == t + 61_000
+        # derniere requete a t + 120 s, non ecrite : la session vit encore 1 h - 60 s apres
+        assert acces.session(conn, jeton, t + 120_000) is not None and vu() == t + 61_000
+        assert acces.session(conn, jeton, t + 61_000 + INACTIVITE_MS) is None
+    finally:
+        conn.close()

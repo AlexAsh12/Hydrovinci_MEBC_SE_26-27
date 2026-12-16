@@ -30,6 +30,7 @@ from .base_console import journaliser
 
 DUREE_SESSION_MS = 8 * 3600_000
 INACTIVITE_MS = 3600_000
+VU_PAS_MS = 60_000                  # vu_ms reecrit au plus une fois par minute
 DUREE_INVITATION_MS = 24 * 3600_000
 DUREE_DEFI_MS = 5 * 60_000
 DEFIS_MAX = 256                     # au-dela, les plus anciens sont oublies
@@ -127,9 +128,10 @@ def session(conn: sqlite3.Connection, jeton: str, maintenant: int) -> dict | Non
         with conn:
             conn.execute("DELETE FROM sessions WHERE jeton_hache = ?", (h,))
         return None
-    with conn:
-        conn.execute("UPDATE sessions SET vu_ms = ? WHERE jeton_hache = ?",
-                     (max(maintenant, ligne["vu_ms"]), h))
+    # pas une ecriture par requete : l'inactivite se compte donc a VU_PAS_MS pres
+    if maintenant - ligne["vu_ms"] > VU_PAS_MS:
+        with conn:
+            conn.execute("UPDATE sessions SET vu_ms = ? WHERE jeton_hache = ?", (maintenant, h))
     return {"membre_id": ligne["membre_id"], "nom": ligne["nom"]}
 
 
