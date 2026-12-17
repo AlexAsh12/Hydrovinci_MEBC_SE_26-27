@@ -1046,14 +1046,19 @@ static void test_satellites(void)
     const char *beidou = "$BDGSV,2,1,06,21,55,078,32,02,01,097,,06,,,,09,17,039,,0,4*5A\r\n"
                          "$BDGSV,2,2,06,13,29,298,,14,59,135,,0,4*6E\r\n";
     VERIF(sat_captes(&s, 1000) == -1);               /* rien recu : on ne sait pas */
+    VERIF(sat_force(&s, 1000) == -1);
     sat_recevoir(&s, muet, strlen(muet), 1000);
     VERIF(sat_captes(&s, 1000) == 0);                /* il parle, mais ne capte rien */
+    VERIF(sat_force(&s, 1000) == -1);
     sat_recevoir(&s, un, strlen(un), 2000);
     VERIF(sat_captes(&s, 2000) == 1);
+    VERIF(sat_force(&s, 2000) == 31);
     for (const char *p = gps; *p; ++p) sat_recevoir(&s, p, 1, 3000);   /* octet par octet */
     VERIF(sat_captes(&s, 3000) == 2);                /* 7 annonces, 2 captes */
+    VERIF(sat_force(&s, 3000) == 24);                /* 25 et 22 : 23,5 */
     sat_recevoir(&s, beidou, strlen(beidou), 3000);
     VERIF(sat_captes(&s, 3000) == 3);
+    VERIF(sat_force(&s, 3000) == 26);                /* avec 32 */
     /* serie incomplete, somme fausse, ligne trop longue : rien ne change */
     sat_recevoir(&s, gps + 69, strlen(gps + 69), 3100);
     sat_recevoir(&s, "$GPGSV,1,1,01,10,,,31,1*67\r\n", 28, 3100);
@@ -1063,7 +1068,18 @@ static void test_satellites(void)
     sat_recevoir(&s, muet, strlen(muet), 3000 + SAT_PERIME_MS);
     VERIF(sat_captes(&s, 3000 + SAT_PERIME_MS) == 3);
     VERIF(sat_captes(&s, 3001 + SAT_PERIME_MS) == 0);       /* plus de GSV : plus rien capte */
+    VERIF(sat_force(&s, 3001 + SAT_PERIME_MS) == -1);
     VERIF(sat_captes(&s, 3001 + 2 * SAT_PERIME_MS) == -1);  /* le module se tait */
+
+    /* Plus de 4 satellites : seuls les 4 plus forts comptent, tous systemes confondus */
+    const char *cinq = "$GPGSV,2,1,05,01,10,010,20,02,10,010,40,03,10,010,30,04,10,010,38*75\r\n"
+                       "$GPGSV,2,2,05,05,10,010,36*4C\r\n";
+    const char *glonass = "$GLGSV,1,1,01,70,10,010,42*55\r\n";
+    sat_init(&s);
+    sat_recevoir(&s, cinq, strlen(cinq), 1000);
+    VERIF(sat_captes(&s, 1000) == 5 && sat_force(&s, 1000) == 36);
+    sat_recevoir(&s, glonass, strlen(glonass), 1000);
+    VERIF(sat_captes(&s, 1000) == 6 && sat_force(&s, 1000) == 39);
 }
 
 int main(int argc, char **argv)

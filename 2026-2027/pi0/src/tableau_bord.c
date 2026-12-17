@@ -730,8 +730,8 @@ static void diffuser_sim(void)
           "\"techno\":\"%s\",\"operateur\":",
       sim_actif, m->modem == SIM_MODEM_PRET, cartes[m->carte], m->reseau, m->rssi, sa_techno(m->techno));
     j_texte(&s, m->operateur, 0);
-    j(&s, ",\"gps\":%d,\"gps_hz\":%d,\"fix\":%d,\"sats\":%d,\"attente\":%d,\"envoyes\":%lu,\"recus\":%lu}", m->gps_actif, m->gps_hz,
-      m->gps_fix, sat_captes(&sim.satellites, maintenant_ms()), m->nb_file, (unsigned long)m->sms_envoyes, (unsigned long)m->sms_recus);
+    j(&s, ",\"gps\":%d,\"gps_hz\":%d,\"fix\":%d,\"sats\":%d,\"sats_db\":%d,\"attente\":%d,\"envoyes\":%lu,\"recus\":%lu}", m->gps_actif, m->gps_hz,
+      m->gps_fix, sat_captes(&sim.satellites, maintenant_ms()), sat_force(&sim.satellites, maintenant_ms()), m->nb_file, (unsigned long)m->sms_envoyes, (unsigned long)m->sms_recus);
     memoriser_et_diffuser(D_SIM, &s);
 }
 

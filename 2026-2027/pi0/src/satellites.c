@@ -28,6 +28,19 @@ static int somme_juste(char *l)
     return somme == hexa(fin[1]) * 16 + hexa(fin[2]);
 }
 
+/* Garde les SAT_POUR_POSITION plus grandes forces, en ordre decroissant */
+static void classer(unsigned char *forts, int force)
+{
+    if (force > 99) force = 99;     /* deux chiffres dans la phrase */
+    for (int i = 0; i < SAT_POUR_POSITION; ++i) {
+        if (force > forts[i]) {
+            const int suivante = forts[i];
+            forts[i] = (unsigned char)force;
+            force = suivante;
+        }
+    }
+}
+
 static void lire_gsv(satellites_t *s, char *l, uint64_t t)
 {
     int i = 0;
@@ -49,16 +62,21 @@ static void lire_gsv(satellites_t *s, char *l, uint64_t t)
     if (numero < 1 || numero > 9 || total > 9) return;
     if (numero == 1) {
         s->sys[i].en_cours = 0;
+        memset(s->sys[i].forts_en_cours, 0, sizeof s->sys[i].forts_en_cours);
     } else if (numero != s->sys[i].attendue) {
         s->sys[i].attendue = 0;     /* une phrase manque : attendre la serie suivante */
         return;
     }
     for (int k = 4; k + 3 < n; k += 4) {
-        if (champs[k][0] && atoi(champs[k + 3]) > 0) s->sys[i].en_cours++;
+        const int force = atoi(champs[k + 3]);
+        if (!champs[k][0] || force <= 0) continue;
+        s->sys[i].en_cours++;
+        classer(s->sys[i].forts_en_cours, force);
     }
     s->sys[i].attendue = numero + 1;
     if (numero >= total) {
         s->sys[i].captes = s->sys[i].en_cours;
+        memcpy(s->sys[i].forts, s->sys[i].forts_en_cours, sizeof s->sys[i].forts);
         s->sys[i].vu = t;
         s->sys[i].attendue = 0;
     }
@@ -93,4 +111,16 @@ int sat_captes(const satellites_t *s, uint64_t t)
         if (s->sys[i].captes > 0 && t - s->sys[i].vu <= SAT_PERIME_MS) total += s->sys[i].captes;
     }
     return total;
+}
+
+int sat_force(const satellites_t *s, uint64_t t)
+{
+    unsigned char forts[SAT_POUR_POSITION] = {0};
+    for (int i = 0; i < SAT_NB_SYSTEMES; ++i) {
+        if (s->sys[i].captes <= 0 || t - s->sys[i].vu > SAT_PERIME_MS) continue;
+        for (int k = 0; k < SAT_POUR_POSITION; ++k) classer(forts, s->sys[i].forts[k]);
+    }
+    int somme = 0, n = 0;
+    while (n < SAT_POUR_POSITION && forts[n]) somme += forts[n++];
+    return n ? (somme + n / 2) / n : -1;
 }
