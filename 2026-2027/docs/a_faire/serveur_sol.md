@@ -12,8 +12,8 @@ Statut :
 - **Plan 3 (3D et site public) : fait et installé sur la Pi le 2026-12-16**,
   visible par Tailscale seulement (`serveur_sol_plan_3_3d_public.md`). Le
   modèle 3D est provisoire ; le tunnel Cloudflare est préparé, pas activé.
-- **Plan 4 (Grafana) : écrit et essayé sur la Pi le 2026-12-17**, à installer
-  (`sudo ./grafana.sh`).
+- **Plan 4 (Grafana) : fait et installé sur la Pi le 2026-12-17**, visible par
+  Tailscale seulement (port 8444).
 - **Reste** : ouvrir le site sur le domaine (`serveur/INSTALLATION.md`,
   partie 5, dès qu'un accès au compte Cloudflare du domaine est disponible)
   et le modèle 3D final.
@@ -26,7 +26,7 @@ Statut :
 | 1 | Collecteur, `complet.db` et `public.db`, import de la boîte noire, sorties, filtre public, bateau simulé, installation, sauvegarde | fait |
 | 2 | Console d'équipe en 2D : accès Tailscale + passkey, direct (carte, instruments, courbes), historique et rejeu des sorties, messages au pilote, priorité Wi-Fi / 4G, Direct public, Suivi permanent, sorties, imports, santé du serveur, journal | fait |
 | 3 | Vue 3D (commune à la console et au site public), site public en direct, accès de test puis ouverture par Cloudflare Tunnel | fait, pas encore ouvert sur Internet |
-| 4 | Grafana | fait, à installer |
+| 4 | Grafana | fait |
 
 ## Méthode de travail
 
