@@ -5,11 +5,12 @@
 #   sudo ./ouverture.sh etat                 qui peut voir le site en ce moment
 #   sudo ./ouverture.sh essai                adresse publique de test (Tailscale Funnel, port 8443)
 #   sudo ./ouverture.sh fin-essai            retour a l'equipe seulement
+#   sudo ./ouverture.sh domaine SITE.DOMAINE dit si l'adresse est prete pour le tunnel (ne change rien)
 #   sudo ./ouverture.sh tunnel SITE.DOMAINE  ouverture definitive par Cloudflare Tunnel
 #   sudo ./ouverture.sh fin-tunnel           ferme le tunnel
 #
 # Se lance a la main, apres installer.sh, qui n'ouvre jamais rien sur Internet.
-# Le tunnel demande que le DNS du domaine soit deja gere par Cloudflare.
+# Le tunnel demande que le DNS du domaine soit deja gere par Cloudflare : INSTALLATION.md, partie 5.
 set -euo pipefail
 
 SITE=http://127.0.0.1:8082
@@ -19,7 +20,7 @@ TUNNEL=/etc/hydro-tunnel
 NOM_TUNNEL=hydrovinci-site
 ICI=$(cd "$(dirname "$0")" && pwd)
 
-usage() { sed -n '5,9s/^#   //p' "$0" >&2; exit 2; }
+usage() { sed -n '5,10s/^#   //p' "$0" >&2; exit 2; }
 
 [ "$(id -u)" -eq 0 ] || { echo "A lancer avec sudo" >&2; exit 1; }
 
@@ -54,6 +55,13 @@ verifier_console() {
         fi
     done
     return $mauvais
+}
+
+# Adresse demandee, en minuscules, si elle a la forme d'un nom de domaine
+hote_valide() {
+    local hote=${1,,}
+    printf '%s' "$hote" | grep -Eq '^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$' || usage
+    printf '%s' "$hote"
 }
 
 site_repond() {
@@ -126,9 +134,14 @@ fin-essai)
     fermer_essai
     etat
     ;;
+domaine)
+    HOTE=$(hote_valide "${2:-}")
+    python3 "$ICI/verifier_domaine.py" "$HOTE" || exit 1
+    echo "Pour ouvrir le site a tout Internet : sudo ./ouverture.sh tunnel $HOTE"
+    ;;
 tunnel)
-    HOTE=${2:-}
-    printf '%s' "$HOTE" | grep -Eq '^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$' || usage
+    HOTE=$(hote_valide "${2:-}")
+    python3 "$ICI/verifier_domaine.py" "$HOTE" || exit 1
     site_repond
     verifier_console
     id -u hydro-tunnel >/dev/null 2>&1 || { echo "Lancer d'abord : sudo ./installer.sh" >&2; exit 1; }
