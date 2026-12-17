@@ -65,8 +65,10 @@ h2 { font-size: 1rem; margin: 0 0 0.5em; }
 .entete .marque { font-weight: 700; letter-spacing: 0.02em; }
 .entete .onglets { display: flex; flex-wrap: wrap; gap: 0.3em; flex: 1; }
 .entete .separateur { width: 1px; background: rgba(255, 255, 255, 0.25); margin: 0.2em 0.3em; }
-.entete .onglet { background: transparent; border-color: transparent; color: #c8d6e5; }
+.entete .onglet { padding: 0.45em 0.65em; background: transparent; border-color: transparent; color: #c8d6e5; }
 .entete .onglet.actif { background: rgba(255, 255, 255, 0.14); color: #fff; }
+a.onglet { border: 1px solid transparent; text-decoration: none; }
+a.onglet:hover { color: #fff; }
 .entete .discret { color: #c8d6e5; }
 
 .vue { padding: 0.8em; display: flex; flex-direction: column; gap: 0.8em; }

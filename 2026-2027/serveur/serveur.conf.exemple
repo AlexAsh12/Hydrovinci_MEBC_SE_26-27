@@ -37,6 +37,8 @@ fuseau = Europe/Paris
 # messages_prets = Rentre au ponton|Ralentis|Tout va bien ?
 # place libre minimale (Mo) pour accepter un import
 # seuil_place_mo = 2000
+# adresse de Grafana pour l'equipe ; ecrite par grafana.sh
+# grafana = https://rpi-serveur.exemple.ts.net:8444/
 
 [site]
 # Site public. Tout a une valeur par defaut.

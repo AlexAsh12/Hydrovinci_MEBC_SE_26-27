@@ -73,7 +73,7 @@ def test_exemple_sans_origine_est_une_erreur():
         charger_console(EXEMPLE)
 
 
-CLES_CONSOLE = r"# (origine|rp_id|adresse|port|messages_prets|seuil_place_mo) = "
+CLES_CONSOLE = r"# (origine|rp_id|adresse|port|messages_prets|seuil_place_mo|grafana) = "
 
 
 def test_exemple_console_decommente(tmp_path):
@@ -90,6 +90,7 @@ def test_exemple_console_decommente(tmp_path):
     p.write_text("\n".join(lignes) + "\n", encoding="utf-8")
     _, cfgc = charger_console(p)
     assert cfgc.origine == "https://rpi-serveur.exemple.ts.net"
+    assert cfgc.grafana == "https://rpi-serveur.exemple.ts.net:8444/"
     assert cfgc.rp_id == "rpi-serveur.exemple.ts.net"
     assert cfgc.adresse == "127.0.0.1" and cfgc.port == 8081
     assert cfgc.messages_prets == ("Rentre au ponton", "Ralentis", "Tout va bien ?")
@@ -97,7 +98,8 @@ def test_exemple_console_decommente(tmp_path):
     # aucune cle parasite (ex. une phrase de commentaire lue comme cle)
     cp = configparser.ConfigParser()
     cp.read(p, encoding="utf-8")
-    assert set(cp["console"]) == {"origine", "rp_id", "adresse", "port", "messages_prets", "seuil_place_mo"}
+    assert set(cp["console"]) == {"origine", "rp_id", "adresse", "port", "messages_prets", "seuil_place_mo",
+                                  "grafana"}
 
 
 def test_hote_du_bateau(tmp_path):
@@ -107,3 +109,12 @@ def test_hote_du_bateau(tmp_path):
         "flux = http://100.117.22.0/flux\nhote = hydro-mebc.exemple.ts.net")
     (tmp_path / "s.conf").write_text(texte, encoding="utf-8")
     assert charger(tmp_path / "s.conf").hote_bateau == "hydro-mebc.exemple.ts.net"
+
+
+@pytest.mark.parametrize("adresse", ["http://pi.ts.net:8444/", "javascript:alert(1)", "https://", "pi.ts.net"])
+def test_grafana_https_seulement(tmp_path, adresse):
+    p = tmp_path / "s.conf"
+    p.write_text(EXEMPLE.read_text(encoding="utf-8").split("\n[console]")[0]
+                 + f"\n[console]\norigine = http://localhost:8081\ngrafana = {adresse}\n", encoding="utf-8")
+    with pytest.raises(ErreurConfig, match="grafana"):
+        charger_console(p)

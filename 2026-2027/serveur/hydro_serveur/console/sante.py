@@ -12,6 +12,7 @@ from ..config import Config, ConfigConsole
 from . import base_console
 
 SERVICES = ("hydro-collecteur", "hydro-console", "hydro-site")
+SERVICE_GRAFANA = "grafana-server"       # facultatif : suivi seulement s'il est installe
 CHEMIN_TEMPERATURE = Path("/sys/class/thermal/thermal_zone0/temp")
 DELAI_SERVICE_S = 2.0
 MO = 1024 * 1024
@@ -98,9 +99,9 @@ async def _etat_service(nom: str) -> str | None:
     return sortie.decode(errors="replace").strip() or None
 
 
-async def etats_services() -> dict:
-    etats = await asyncio.gather(*(_etat_service(nom) for nom in SERVICES))
-    return dict(zip(SERVICES, etats))
+async def etats_services(noms: tuple[str, ...] = SERVICES) -> dict:
+    etats = await asyncio.gather(*(_etat_service(nom) for nom in noms))
+    return dict(zip(noms, etats))
 
 
 async def _proteger(coro):
@@ -112,11 +113,12 @@ async def _proteger(coro):
 
 
 async def mesurer(cfg: Config, cfgc: ConfigConsole) -> dict:
+    noms = (*SERVICES, SERVICE_GRAFANA) if cfgc.grafana else SERVICES
     usage, tailles, temperature, services = await asyncio.gather(
         _proteger(asyncio.to_thread(shutil.disk_usage, cfg.dossier_donnees)),
         _proteger(asyncio.to_thread(_tailles, cfg, cfgc)),
         _proteger(asyncio.to_thread(_temperature)),
-        _proteger(etats_services()))
+        _proteger(etats_services(noms)))
     libre = None if usage is None else usage.free // MO
     return {
         "place_libre_mo": libre,
@@ -124,12 +126,16 @@ async def mesurer(cfg: Config, cfgc: ConfigConsole) -> dict:
         "alerte_place": libre is not None and usage.free < cfgc.seuil_place_mo * MO,
         "tailles_mo": tailles,
         "temperature_c": temperature,
-        "services": services if services is not None else {nom: None for nom in SERVICES},
+        "services": services if services is not None else {nom: None for nom in noms},
     }
 
 
 async def route_sante(request: Request) -> JSONResponse:
     return JSONResponse(await mesurer(request.app.state.cfg, request.app.state.cfgc))
+
+
+async def route_grafana(request: Request) -> JSONResponse:
+    return JSONResponse({"adresse": request.app.state.cfgc.grafana})
 
 
 def _entier(valeur: str | None) -> int | None:
@@ -149,5 +155,6 @@ async def route_journal(request: Request) -> JSONResponse:
 
 routes = [
     Route("/api/sante", route_sante),
+    Route("/api/grafana", route_grafana),
     Route("/api/journal", route_journal),
 ]

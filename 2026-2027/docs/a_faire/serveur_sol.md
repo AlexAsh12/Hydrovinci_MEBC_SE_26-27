@@ -12,6 +12,11 @@ Statut :
 - **Plan 3 (3D et site public) : fait et installé sur la Pi le 2026-12-16**,
   visible par Tailscale seulement (`serveur_sol_plan_3_3d_public.md`). Le
   modèle 3D est provisoire ; le tunnel Cloudflare est préparé, pas activé.
+- **Plan 4 (Grafana) : écrit et essayé sur la Pi le 2026-12-17**, à installer
+  (`sudo ./grafana.sh`).
+- **Reste** : ouvrir le site sur le domaine (`serveur/INSTALLATION.md`,
+  partie 5, dès qu'un accès au compte Cloudflare du domaine est disponible)
+  et le modèle 3D final.
 - Branche : `saison-2026-2027-serveur`.
 
 ## Étapes
@@ -21,7 +26,7 @@ Statut :
 | 1 | Collecteur, `complet.db` et `public.db`, import de la boîte noire, sorties, filtre public, bateau simulé, installation, sauvegarde | fait |
 | 2 | Console d'équipe en 2D : accès Tailscale + passkey, direct (carte, instruments, courbes), historique et rejeu des sorties, messages au pilote, priorité Wi-Fi / 4G, Direct public, Suivi permanent, sorties, imports, santé du serveur, journal | fait |
 | 3 | Vue 3D (commune à la console et au site public), site public en direct, accès de test puis ouverture par Cloudflare Tunnel | fait, pas encore ouvert sur Internet |
-| 4 | Grafana | à faire |
+| 4 | Grafana | fait, à installer |
 
 ## Méthode de travail
 
@@ -194,10 +199,13 @@ domaine ne demande pas de tout refaire :
   Pi ouvre elle-même une connexion sortante vers Cloudflare : aucun port
   ouvert sur la box, adresse IP du lieu cachée, HTTPS et protection contre
   les attaques fournis, fichiers fixes mis en cache.
-  - Le domaine reste enregistré chez OVH, mais ses serveurs DNS passent
-    chez Cloudflare (changement fait dans l'espace client OVH). Les
-    enregistrements existants (courriel, autre site) sont recopiés chez
-    Cloudflare au moment du changement.
+  - Le domaine reste enregistré chez OVH, mais son DNS doit être géré par
+    Cloudflare. Vérifié le 2026-12-17 : c'est déjà le cas de
+    `hydrovinci.fr`. Il n'y a donc rien à changer chez OVH ; il faut un
+    accès au compte Cloudflare qui gère ce domaine.
+  - Le site prend une adresse à part (par exemple `direct.hydrovinci.fr`) :
+    le site actuel de l'équipe et son courriel ne sont pas touchés.
+  - Marche à suivre : `serveur/INSTALLATION.md`, partie 5.
   - Une simple « redirection » OVH ne suffit pas : elle renvoie le
     navigateur vers une autre adresse, elle n'héberge rien et ne passe pas
     la connexion en direct.
@@ -459,7 +467,8 @@ tombe. Chacun tourne sous son propre utilisateur sans connexion possible.
 ### Grafana
 
 - Grafana OSS depuis son dépôt officiel, en écoute locale.
-- Joignable par Tailscale seulement (`tailscale serve`, port à part).
+- Joignable par Tailscale seulement (`tailscale serve`, port 8444). Pas de
+  mot de passe : l'identité vient de Tailscale.
 - Extension SQLite (`frser-sqlite-datasource`) en lecture seule sur
   `complet.db`.
 - Tableaux fournis avec le code (énergie, attitude, températures, liaison).

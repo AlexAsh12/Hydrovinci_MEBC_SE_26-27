@@ -13,6 +13,7 @@
 #     publication HTTPS sur le reseau Tailscale par "tailscale serve" (jamais Funnel)
 #   - site public : service systemd (127.0.0.1:8082), publie sur le reseau Tailscale seulement
 #     (port 8443). L'ouverture sur Internet se fait a part, a la main : ouverture.sh
+#   - Grafana : s'installe a part, avec grafana.sh ; deja installe, il est mis a jour a la fin
 #
 # Usage, depuis le depot :
 #   cd ~/Hydrovinci_MEBC_SE_26-27/2026-2027/serveur
@@ -169,6 +170,7 @@ usermod -aG hydro-complet,hydro-commandes,hydro-import "$UTILISATEUR"
 
 echo "== Pare-feu"
 # Table a part, sans "flush ruleset" : les regles de Tailscale restent en place
+install -d -m 0755 -o root -g root /etc/hydro-serveur /etc/hydro-serveur/pare-feu
 REGLES=$(mktemp /etc/nftables.conf.XXXXXX)
 trap 'rm -f "$REGLES"' EXIT
 cat > "$REGLES" <<'EOF'
@@ -225,6 +227,9 @@ table inet hydrovinci {
         meta skuid "hydro-tunnel" drop
     }
 }
+
+# Regles ajoutees par grafana.sh
+include "/etc/hydro-serveur/pare-feu/*.nft"
 EOF
 sed -i "s/__BATEAU_TS__/$BATEAU_TS/g" "$REGLES"
 # Verification sur le fichier temporaire : /etc/nftables.conf (lu au demarrage) n'est
@@ -471,6 +476,10 @@ sys.exit(not any(v and h.endswith(":8443") for h, v in ouverts.items()))' 2>/dev
     fi
 fi
 
+if [ -d /opt/hydro-grafana ]; then
+    "$ICI/grafana.sh" || echo "ATTENTION : Grafana n'a pas pu etre mis a jour (le reste du serveur l'est)" >&2
+fi
+
 [ -f /var/run/reboot-required ] && REDEMARRAGE=1
 
 echo
@@ -483,6 +492,7 @@ echo "  Console          : systemctl status hydro-console"
 echo "  Site public      : systemctl status hydro-site"
 echo "                     $SITE_ETAT"
 echo "                     (ouvrir sur Internet : ouverture.sh)"
+[ -d /opt/hydro-grafana ] || echo "  Grafana          : pas installe (facultatif) : sudo ./grafana.sh"
 echo "  $UTILISATEUR doit se reconnecter pour prendre ses nouveaux groupes (hydro-complet, hydro-commandes, hydro-import)"
 echo
 if [ "$CONSOLE_CONF_KO" -eq 1 ]; then

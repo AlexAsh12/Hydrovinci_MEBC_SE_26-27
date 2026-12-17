@@ -114,6 +114,25 @@ def test_route_sante(tmp_path, monkeypatch):
     lancer(scenario())
 
 
+def test_grafana_facultatif(tmp_path, monkeypatch):
+    """Sans Grafana, ni lien ni service en panne ; avec, les deux."""
+    cfg, cfgc, _ = _preparer(tmp_path, monkeypatch)
+
+    async def actif(nom):
+        return "active"
+    monkeypatch.setattr(sante, "_etat_service", actif)
+    assert "grafana-server" not in lancer(sante.mesurer(cfg, cfgc))["services"]
+    cfgc = dataclasses.replace(cfgc, grafana="https://pi.exemple.ts.net:8444/")
+    assert lancer(sante.mesurer(cfg, cfgc))["services"]["grafana-server"] == "active"
+
+    async def scenario():
+        async with console(tmp_path) as c:
+            assert (await c.get("/api/grafana")).json() == {"adresse": None}
+            c.app.state.cfgc = cfgc
+            assert (await c.get("/api/grafana")).json() == {"adresse": cfgc.grafana}
+    lancer(scenario())
+
+
 def test_journal_pagine(tmp_path):
     async def scenario():
         async with console(tmp_path) as c:

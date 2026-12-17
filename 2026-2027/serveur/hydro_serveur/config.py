@@ -61,6 +61,7 @@ class ConfigConsole:
     messages_prets: tuple[str, ...]
     seuil_place_mo: int
     dossier_console: Path
+    grafana: str | None = None       # adresse pour l'equipe, ecrite par grafana.sh
 
 
 def _lire(chemin: Path) -> configparser.ConfigParser:
@@ -72,6 +73,16 @@ def _lire(chemin: Path) -> configparser.ConfigParser:
     if not lus:
         raise ErreurConfig(f"fichier de configuration absent : {chemin}")
     return cp
+
+
+def _adresse_https(valeur: str, chemin: Path) -> str | None:
+    """La console en fait un lien : rien d'autre qu'une adresse https."""
+    if not valeur:
+        return None
+    url = urlparse(valeur)
+    if url.scheme != "https" or not url.hostname:
+        raise ErreurConfig(f"configuration : [console] grafana doit commencer par https:// dans {chemin}")
+    return valeur
 
 
 def charger(chemin: Path) -> Config:
@@ -171,4 +182,5 @@ def charger_console(chemin: Path) -> tuple[Config, ConfigConsole]:
         messages_prets=messages,
         seuil_place_mo=entier("seuil_place_mo", 2000),
         dossier_console=cfg.dossier_donnees / "console",
+        grafana=_adresse_https(lire("grafana"), chemin),
     )

@@ -1,0 +1,10 @@
+apiVersion: 1
+providers:
+  - name: Hydrovinci
+    folder: Hydrovinci
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false        # pour en changer un : en enregistrer une copie
+    updateIntervalSeconds: 60
+    options:
+      path: /opt/hydro-grafana/tableaux

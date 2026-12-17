@@ -80,7 +80,63 @@ Tailscale de l'équipe.
 remplacer ce fichier par un GLB en mètres, +Y vers le haut, avant vers +Z, origine au
 centre du bateau à la flottaison.
 
-## 5. Ouvrir le site public (plus tard)
+## 5. Ouvrir le site public sur le domaine
 
-`sudo ./ouverture.sh etat` dit à tout moment qui peut voir le site. Les autres commandes
-sont en tête du script. La console n'est jamais ouverte sur Internet.
+La console n'est jamais ouverte sur Internet : ces étapes ne concernent que le site
+public. `sudo ./ouverture.sh etat` dit à tout moment qui peut le voir.
+
+Le domaine reste acheté chez OVH. C'est son **DNS** (l'annuaire qui dit où mène chaque
+adresse) qui doit être géré par Cloudflare. Commencer par demander où on en est, avec
+l'adresse voulue (toujours une adresse à part, jamais le domaine seul, qui porte déjà un
+autre site) ; cette commande ne change rien :
+
+```bash
+sudo ./ouverture.sh domaine direct.exemple.fr
+```
+
+**« Déjà géré par Cloudflare »** : il n'y a rien à faire chez OVH. Il faut un accès au
+compte Cloudflare qui gère le domaine ; la personne qui s'occupe du site actuel peut
+inviter quelqu'un dans Manage Account, Members. Passer à l'ouverture.
+
+**« Pas encore géré par Cloudflare »** : il faut l'accès au compte OVH.
+
+1. Sur OVH, noter tous les enregistrements de la zone DNS (site, courriel : MX, TXT…).
+2. Si DNSSEC est actif, le couper chez OVH et attendre un jour.
+3. Sur cloudflare.com, ajouter le domaine (formule gratuite). Comparer ligne par ligne
+   avec la liste d'OVH et ajouter ce qui manque : une ligne MX oubliée coupe le courriel.
+4. Sur OVH, remplacer les serveurs DNS par les deux que Cloudflare donne.
+5. Attendre (jusqu'à un jour), puis relancer la commande ci-dessus.
+
+**Ouvrir** :
+
+```bash
+sudo ./ouverture.sh tunnel direct.exemple.fr
+```
+
+Le script affiche un lien : l'ouvrir avec le compte Cloudflare et choisir le domaine. Il
+ajoute une seule adresse au DNS et refuse d'en remplacer une qui existe. À la fin il doit
+dire « OUVERT, … répond ». Vérifier depuis un téléphone en 4G, Tailscale coupé.
+
+**Fermer** : `sudo ./ouverture.sh fin-tunnel`. Le site redevient visible de l'équipe seule.
+
+## 6. Grafana (facultatif)
+
+Tableaux libres pour l'équipe, sur la base complète. Après `installer.sh` :
+
+```bash
+sudo ./grafana.sh
+```
+
+Environ 400 Mo à télécharger, 1,3 Go sur la carte. Le paquet vient du dépôt officiel de
+Grafana (signature vérifiée) ; l'extension SQLite est vérifiée par l'empreinte écrite en
+tête du script. Ensuite `installer.sh` met Grafana à jour tout seul, et la console affiche
+un lien.
+
+- Visible depuis le réseau Tailscale seulement. Il n'y a pas de mot de passe : Tailscale
+  dit qui est connecté. Toute personne qui a accès à la Pi par Tailscale voit donc ces
+  mesures.
+- La base est en lecture seule : rien de ce qu'on fait dans Grafana ne change les mesures
+  ni le bateau.
+- Les tableaux du dossier « Hydrovinci » viennent de `grafana/tableaux.py` et sont remis à
+  neuf à chaque mise à jour. Pour en changer un : « Enregistrer une copie ». Ces copies ne
+  sont pas dans la sauvegarde quotidienne ; exporter en JSON celles qui comptent.

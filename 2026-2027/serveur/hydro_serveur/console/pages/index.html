@@ -46,6 +46,7 @@
       <button type="button" class="onglet" data-vue="membres">Membres</button>
       <button type="button" class="onglet" data-vue="sante">Santé</button>
       <button type="button" class="onglet" data-vue="journal">Journal</button>
+      <a id="lien-grafana" class="onglet" target="_blank" rel="noopener" hidden>Grafana ↗</a>
     </nav>
     <button id="bouton-deconnexion" type="button" class="discret">Se déconnecter</button>
   </header>
@@ -222,6 +223,7 @@
 </dialog>
 
 <script type="module">
+  import { api } from "./api.js";
   import { lancer } from "./connexion.js";
   import { demarrerDirect, arreterDirect } from "./direct.js";
   import { demarrerHistorique, arreterHistorique } from "./rejeu.js";
@@ -244,18 +246,27 @@
     for (const n in vues) vues[n].arreter();
     active = nom;
     ouverte = true;
-    for (const b of document.querySelectorAll(".onglet")) {
+    for (const b of document.querySelectorAll("button.onglet")) {
       b.classList.toggle("actif", b.dataset.vue === nom);
       if (b.dataset.vue === nom) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
     }
     for (const n in vues) document.getElementById("vue-" + n).hidden = n !== nom;
     vues[nom].demarrer();
   }
-  for (const b of document.querySelectorAll(".onglet")) {
+  for (const b of document.querySelectorAll("button.onglet")) {
     b.addEventListener("click", () => montrer(b.dataset.vue));
   }
+  // Grafana est facultatif : lien seulement s'il est installe
+  async function montrerGrafana() {
+    try {
+      const { adresse } = await api("/api/grafana");
+      const lien = document.getElementById("lien-grafana");
+      if (adresse) lien.href = adresse;
+      lien.hidden = !adresse;
+    } catch { /* sans lien */ }
+  }
   lancer({
-    ouverte: () => { ouverte = false; montrer(active); },
+    ouverte: () => { ouverte = false; montrer(active); montrerGrafana(); },
     perdue: () => { ouverte = false; for (const n in vues) vues[n].arreter(); },
   });
 </script>
