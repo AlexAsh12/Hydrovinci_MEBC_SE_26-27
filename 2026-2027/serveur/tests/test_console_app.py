@@ -4,6 +4,7 @@ from starlette.testclient import TestClient
 
 from hydro_serveur.config import charger_console
 from hydro_serveur.console.app import creer_app
+from hydro_serveur.pages import empreinte
 
 EXEMPLE = Path(__file__).parent.parent / "serveur.conf.exemple"
 
@@ -29,6 +30,25 @@ def test_page_servie(tmp_path):
         r = c.get("/")
         assert r.status_code == 200
         assert r.headers["content-type"].startswith("text/html")
+
+
+def test_version_des_pages(tmp_path):
+    """Une page ouverte compare la version recue a son chargement et celle de chaque reponse."""
+    with TestClient(_app(tmp_path), base_url="http://localhost") as c:
+        assert "./mise_a_jour.js" in c.get("/").text and c.get("/mise_a_jour.js").status_code == 200
+        versions = {c.get(url).headers["x-version-pages"]
+                    for url in ("/", "/api/ping", "/api/etat", "/absent.js")}
+        assert len(versions) == 1 and len(versions.pop()) == 16
+
+
+def test_empreinte_des_pages(tmp_path):
+    (tmp_path / "a.js").write_bytes(b"1")
+    avant = empreinte(tmp_path)
+    assert empreinte(tmp_path) == avant
+    (tmp_path / "a.js").write_bytes(b"2")
+    change = empreinte(tmp_path)
+    (tmp_path / "a.js").rename(tmp_path / "b.js")
+    assert len({avant, change, empreinte(tmp_path)}) == 3
 
 
 def test_pages_fixes(tmp_path):

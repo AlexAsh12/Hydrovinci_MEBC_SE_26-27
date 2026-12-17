@@ -18,7 +18,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from .. import cartes
 from ..collecteur import maintenant_ms
 from ..config import Config, ConfigConsole
-from ..pages import Pages, entetes_page
+from ..pages import Pages, empreinte, entetes_page
 from . import actions, base_console, bateau, ecran, historique, imports, sante
 from .acces import Acces, exiger_session, limiter_corps, verifier_origine
 from .direct import Direct, route_direct
@@ -29,6 +29,18 @@ journal = logging.getLogger(__name__)
 # Jamais dans un cadre d'un autre site (clics detournes). Une CSP complete (default-src)
 # reste a faire : elle demande de verifier MapLibre (workers blob:) et les styles en ligne.
 SANS_CADRE = {"X-Frame-Options": "DENY", "Content-Security-Policy": "frame-ancestors 'none'"}
+
+
+def donner_version(app: ASGIApp, version: str) -> ASGIApp:
+    """Middleware : version des pages dans chaque reponse. Une page ouverte depuis longtemps
+    voit ainsi qu'une mise a jour a ete installee, et se recharge (mise_a_jour.js)."""
+    async def garde(scope: Scope, receive: Receive, send: Send) -> None:
+        async def envoyer(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                MutableHeaders(scope=message)["X-Version-Pages"] = version
+            await send(message)
+        await app(scope, receive, envoyer if scope["type"] == "http" else send)
+    return garde
 
 
 def interdire_cadre(app: ASGIApp) -> ASGIApp:
@@ -119,6 +131,7 @@ def creer_app(cfg: Config, cfgc: ConfigConsole, *,
     app = Starlette(
         routes=routes,
         middleware=[
+            Middleware(donner_version, version=empreinte(PAGES)),
             Middleware(interdire_cadre),
             Middleware(TrustedHostMiddleware, allowed_hosts=sorted(cfgc.hotes)),
             Middleware(limiter_corps),

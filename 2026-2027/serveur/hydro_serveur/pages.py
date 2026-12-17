@@ -4,6 +4,7 @@ Chaque programme sert ses propres pages et celles de commun/ a la meme adresse :
 commun/ s'importe comme s'il etait dans le dossier du programme ("./carte.js").
 """
 import gzip
+import hashlib
 from pathlib import Path
 
 from starlette.concurrency import run_in_threadpool
@@ -24,6 +25,16 @@ TYPES = {
 SANS_CACHE = {".html", ".js", ".mjs", ".css", ".glb"}   # une mise a jour se voit tout de suite
 COMPRESSIBLES = {".html", ".js", ".mjs", ".css", ".json", ".svg", ".pbf", ".glb"}
 CACHE_LONG = "public, max-age=86400"      # lib/ : bibliotheques, changent rarement
+
+
+def empreinte(dossier: Path) -> str:
+    """Version des pages d'un programme : change des qu'un de leurs fichiers change."""
+    h = hashlib.sha256()
+    for racine in (dossier, COMMUN):
+        for f in sorted(f for f in racine.rglob("*") if f.is_file()):
+            h.update(f"{f.relative_to(racine).as_posix()}\0{f.stat().st_size}\0".encode())
+            h.update(f.read_bytes())
+    return h.hexdigest()[:16]
 
 
 def accepte_gzip(entetes: Headers) -> bool:

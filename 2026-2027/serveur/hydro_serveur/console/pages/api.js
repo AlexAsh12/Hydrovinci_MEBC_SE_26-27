@@ -46,10 +46,22 @@ function entetes(autres = {}) {
 /* Heure du serveur, tiree de l'en-tete Date des reponses (le PC et la Pi peuvent ne
  * pas avoir la meme heure) */
 let repereServeur = null;
-function noterDate(reponse) {
+/* Version des pages : celle du serveur au chargement, puis celle de chaque reponse. Si elle
+ * change (mise a jour puis redemarrage de la console), "version-perimee" previent la page. */
+let versionPage = null, perimee = false;
+function noterServeur(reponse) {
+  const version = reponse.headers.get("x-version-pages");
+  if (version) {
+    if (versionPage === null) versionPage = version;
+    perimee = version !== versionPage;
+    if (perimee) window.dispatchEvent(new Event("version-perimee"));
+  }
   const d = Date.parse(reponse.headers.get("date") || "");
   if (Number.isFinite(d)) repereServeur = { serveur: d, local: performance.now() };
 }
+export function versionPerimee() { return perimee; }
+fetch("/api/ping", { cache: "no-store" }).then(noterServeur, () => {});
+
 export function heureServeur() {
   return repereServeur ? repereServeur.serveur + (performance.now() - repereServeur.local) : Date.now();
 }
@@ -70,7 +82,7 @@ export async function api(chemin, { corps, methode, signal } = {}) {
     if (e.name === "AbortError") throw e;
     throw new ErreurApi("console injoignable", 0);
   }
-  noterDate(r);
+  noterServeur(r);
   if (r.status === 401) {
     sessionPerdue();
     throw new ErreurApi("session expirée", 401);
@@ -93,7 +105,7 @@ export async function obtenir(chemin, { signal } = {}) {
     if (e.name === "AbortError") throw e;
     throw new ErreurApi("console injoignable", 0);
   }
-  noterDate(r);
+  noterServeur(r);
   if (r.status === 401) {
     sessionPerdue();
     throw new ErreurApi("session expirée", 401);
@@ -135,7 +147,7 @@ export async function lireFlux(chemin, surEvenement, { signal, surOuvert } = {})
     const r = await fetch(chemin, {
       headers: entetes({ Accept: "text/event-stream" }), cache: "no-store", signal: controle.signal,
     });
-    noterDate(r);
+    noterServeur(r);
     if (r.status === 401) {
       sessionPerdue();
       throw new ErreurApi("session expirée", 401);
@@ -180,7 +192,13 @@ export async function lireFlux(chemin, surEvenement, { signal, surOuvert } = {})
  * connexion). surProgres(octetsEnvoyes, total). Rend { statut, donnees } pour tout code
  * reponse recu (le 202 "en attente" y compris) ; leve ErreurApi si le reseau est coupe,
  * AbortError si `signal` coupe l'envoi. */
-export function televerser(chemin, fichier, { surProgres, signal } = {}) {
+let envois = 0;
+export function envoiEnCours() { return envois > 0; }
+export function televerser(chemin, fichier, options = {}) {
+  envois++;
+  return envoyerFichier(chemin, fichier, options).finally(() => { envois--; });
+}
+function envoyerFichier(chemin, fichier, { surProgres, signal }) {
   return new Promise((resolve, reject) => {
     if (signal && signal.aborted) {
       const e = new Error("envoi interrompu");

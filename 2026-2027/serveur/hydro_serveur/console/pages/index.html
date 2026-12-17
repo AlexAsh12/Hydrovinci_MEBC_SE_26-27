@@ -51,6 +51,11 @@
     <button id="bouton-deconnexion" type="button" class="discret">Se déconnecter</button>
   </header>
 
+  <div id="nouvelle-version" class="alerte ligne" role="status" hidden>
+    <span>La console a été mise à jour : recharger la page pour avoir la nouvelle version.</span>
+    <button id="bouton-recharger" type="button">Recharger</button>
+  </div>
+
   <section id="vue-direct" class="vue">
     <div id="liaison" class="bandeau" role="status">
       <span id="etat-console" class="pastille">Console : connexion…</span>
@@ -230,6 +235,7 @@
   import { demarrerBateau, arreterBateau } from "./bateau.js";
   import { demarrerEcran, arreterEcran } from "./ecran.js";
   import { sectionsAdmin } from "./admin.js";
+  import { surveillerVersion, vueAvantRechargement } from "./mise_a_jour.js";
 
   // Une vue a la fois : quitter une vue arrete ses flux, minuteries et images
   const vues = {
@@ -239,7 +245,8 @@
     ecran: { demarrer: demarrerEcran, arreter: arreterEcran },
     ...sectionsAdmin,
   };
-  let active = "direct";
+  const avant = vueAvantRechargement();
+  let active = avant in vues ? avant : "direct";
   let ouverte = false;
   function montrer(nom) {
     if (ouverte && nom === active) return;
@@ -252,7 +259,9 @@
     }
     for (const n in vues) document.getElementById("vue-" + n).hidden = n !== nom;
     vues[nom].demarrer();
+    verifierVersion();
   }
+  const verifierVersion = surveillerVersion(() => (ouverte ? active : null));
   for (const b of document.querySelectorAll("button.onglet")) {
     b.addEventListener("click", () => montrer(b.dataset.vue));
   }

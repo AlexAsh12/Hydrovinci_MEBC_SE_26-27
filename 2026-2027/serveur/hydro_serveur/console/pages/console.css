@@ -88,6 +88,7 @@ a.onglet:hover { color: #fff; }
   padding: 0.5em 0.9em; border-radius: var(--rayon);
   background: #fff0cc; color: #6b4500; font-weight: 600;
 }
+#nouvelle-version { position: sticky; top: 0.4em; z-index: 10; margin: 0.6em; }
 .alerte.critique { background: var(--mauvais); color: #fff; }
 
 /* --- interrupteurs --- */
