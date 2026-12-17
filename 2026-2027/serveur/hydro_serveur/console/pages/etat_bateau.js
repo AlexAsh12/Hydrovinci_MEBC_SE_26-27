@@ -48,6 +48,17 @@ export function etatGps(derniers, t, enLigne) {
   if (!s.present || !s.gps) return { texte: "GPS absent", classe: "mauvais", satellites: null };
   return { texte: "Pas de position GPS", classe: "mauvais", satellites: n };
 }
+/* sats_db : moyenne des 4 satellites les plus forts, en dB-Hz ; -1 ou absent : inconnue.
+ * Il faut 4 satellites pour une position, et environ 30 dB-Hz pour la trouver sans mal. */
+export function forceGps(derniers, t, enLigne) {
+  const s = derniers.get("sim");
+  if (!enLigne || !s || t - s.ts > PERIME_SIM_MS || !s.gps || !(s.sats > 0) || !(s.sats_db > 0)) return null;
+  const db = s.sats_db + " dB-Hz";
+  if (s.sats < 4) return { mot: "pas assez de satellites", texte: db + ", trop peu de satellites", classe: "mauvais" };
+  if (s.sats_db < 30) return { mot: "signal trop faible", texte: db + ", trop faible", classe: "mauvais" };
+  if (s.sats_db < 36) return { mot: "signal moyen", texte: db + ", moyen", classe: "attention" };
+  return { mot: "signal fort", texte: db + ", fort", classe: "ok" };
+}
 export function texteSatellites(n) {
   return n === null ? "nombre inconnu" : n === 0 ? "aucun" : String(n);
 }

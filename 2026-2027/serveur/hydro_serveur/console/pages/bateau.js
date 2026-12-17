@@ -4,7 +4,7 @@
  */
 import { api, heureServeur } from "./api.js";
 import { cycle, date, dire, el, erreurSession, messageErreur, vider } from "./admin_outils.js";
-import { CadenceGps, duree, etat4g, etatBateau, etatEsp, etatGps, etatInternet, etatLien, NOMS_LIEN,
+import { CadenceGps, duree, etat4g, etatBateau, etatEsp, etatGps, etatInternet, etatLien, forceGps, NOMS_LIEN,
   texteCadence, texteSatellites } from "./etat_bateau.js";
 import { SORTES_SERVEUR, suivreDirect } from "./flux_direct.js";
 
@@ -66,7 +66,7 @@ function creer() {
   e = {
     liaison: el("div"), contact: ligne("Dernier contact"), wifi: ligne("Wi-Fi"), mobile: ligne("4G"),
     esp: el("div"), trames: ligne("Messages reçus"), crc: ligne("Erreurs de transmission"),
-    gps: el("div"), reglage: ligne("Demandées par seconde"), satellites: ligne("Satellites captés"), mesuree: ligne("Reçues par seconde"), etatGps: el("p", { classe: "etat-commande", role: "status" }),
+    gps: el("div"), reglage: ligne("Demandées par seconde"), satellites: ligne("Satellites captés"), force: ligne("Force du signal"), mesuree: ligne("Reçues par seconde"), etatGps: el("p", { classe: "etat-commande", role: "status" }),
     reste: el("div"), barre: el("span"), detail: el("small", { classe: "doux" }), module: ligne("Module"),
     total: champ({ max: "2000", required: true }), jour: champ({ step: "1", min: "1", max: "28", required: true }),
     releve: champ({ placeholder: "facultatif" }), etatForfait: el("p", { classe: "etat-commande", role: "status" }),
@@ -97,7 +97,7 @@ function creer() {
       carte("Liaison", e.liaison, e.contact.noeud, e.internet.noeud, e.wifi.noeud, e.mobile.noeud,
         el("span", { classe: "doux", texte: "Internet en priorité par" }), e.choixPriorite.noeud, e.etatPriorite),
       carte("ESP32", e.esp, e.trames.noeud, e.crc.noeud),
-      carte("GPS", e.gps, e.satellites.noeud, e.mesuree.noeud, e.reglage.noeud, e.choixGps.noeud, e.etatGps),
+      carte("GPS", e.gps, e.satellites.noeud, e.force.noeud, e.mesuree.noeud, e.reglage.noeud, e.choixGps.noeud, e.etatGps),
       carte("Forfait 4G", e.reste, e.conteneurBarre, e.detail, e.module.noeud, e.reglages)),
     el("div", { classe: "panneau pile" },
       el("div", { classe: "ligne" }, el("h2", { texte: "Historique" }), e.choixPeriode.noeud),
@@ -124,6 +124,7 @@ function dessiner() {
   const gps = etatGps(derniers, t, b.enLigne);
   grand(e.gps, gps);
   ecrire(e.satellites.valeur, gps.classe ? { texte: texteSatellites(gps.satellites) } : absent);
+  ecrire(e.force.valeur, forceGps(derniers, t, b.enLigne) || absent);
   ecrire(e.mesuree.valeur, { texte: hz === null ? "—" : texteCadence(hz).replace(" par seconde", "") });
   const regle = s && s.gps_hz;
   if (regle === demandeHz) demandeHz = null;
