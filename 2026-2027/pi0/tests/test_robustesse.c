@@ -533,6 +533,8 @@ static void satellites(void)
         t += entre(50);
         const int c = sat_captes(&s, t);
         VERIF(c >= -1 && c <= SAT_NB_SYSTEMES * 9 * 5);
+        const int f = sat_force(&s, t);
+        VERIF(f >= -1 && f <= 99 && (f > 0) == (c > 0));
         VERIF(s.n < sizeof s.ligne);
     }
 }
